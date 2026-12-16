@@ -167,8 +167,8 @@ async function pixel(source: Locator) {
       return null
     if (
       element instanceof HTMLCanvasElement &&
-      (element.dataset.testid === 'webgl-analysis' ||
-        (element.dataset.testid === 'split-analysis' && element.dataset.frameReady === 'true'))
+      element.dataset.testid === 'split-analysis' &&
+      element.dataset.frameReady === 'true'
     ) {
       const gl = element.getContext('webgl')
       if (!gl) return null
@@ -184,7 +184,14 @@ async function pixel(source: Locator) {
       )
       return Array.from(value)
     }
-    if (element instanceof HTMLCanvasElement && element.dataset.frameReady !== 'true') return null
+    // Differenceの描画面は、アプリがWebGLを初期化する前にもDOMにある。
+    // テスト側で先にコンテキストを作ると描画バッファーの設定を変えてしまう。
+    if (
+      element instanceof HTMLCanvasElement &&
+      element.dataset.testid !== 'webgl-analysis' &&
+      element.dataset.frameReady !== 'true'
+    )
+      return null
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 8
     const ctx = canvas.getContext('2d')!
@@ -233,7 +240,11 @@ async function expectPixel(source: Locator, expected: number[], tolerance = 8) {
         },
       }
     })
-    console.log('COMPARISON_FRAME_FAILURE', JSON.stringify({ expected, tolerance, snapshot }))
+    const actual = await pixel(source)
+    console.log(
+      'COMPARISON_FRAME_FAILURE',
+      JSON.stringify({ expected, actual, tolerance, snapshot }),
+    )
     throw error
   }
 }
@@ -396,19 +407,7 @@ test('Split Viewは通常動画の左右と解析に同じ停止フレームを�
   await expectPixel(split.getByTestId('split-analysis'), [0, 0, 0, 255])
 })
 
-test('Differenceは停止した映像を再転送せず、次の停止位置で実画素を更新する', async ({ page }) => {
-  await page.addInitScript(() => {
-    let uploads = 0
-    Object.defineProperty(window, '__videoTextureUploads', { get: () => uploads })
-    const upload = WebGLRenderingContext.prototype.texImage2D
-    WebGLRenderingContext.prototype.texImage2D = function (
-      this: WebGLRenderingContext,
-      ...args: unknown[]
-    ) {
-      if (args.at(-1) instanceof HTMLVideoElement) uploads++
-      return Reflect.apply(upload, this, args)
-    }
-  })
+async function openDifferenceWithOffset(page: Page) {
   await start(page)
   await prepareVideos(page, false)
   await page.evaluate(async () => {
@@ -429,7 +428,23 @@ test('Differenceは停止した映像を再転送せず、次の停止位置で�
     })
   })
   await page.keyboard.press('Digit3')
-  const analysis = page.getByTestId('webgl-analysis')
+  return page.getByTestId('webgl-analysis')
+}
+
+test('Differenceは停止した映像を再転送せず、次の停止位置で実画素を更新する', async ({ page }) => {
+  await page.addInitScript(() => {
+    let uploads = 0
+    Object.defineProperty(window, '__videoTextureUploads', { get: () => uploads })
+    const upload = WebGLRenderingContext.prototype.texImage2D
+    WebGLRenderingContext.prototype.texImage2D = function (
+      this: WebGLRenderingContext,
+      ...args: unknown[]
+    ) {
+      if (args.at(-1) instanceof HTMLVideoElement) uploads++
+      return Reflect.apply(upload, this, args)
+    }
+  })
+  const analysis = await openDifferenceWithOffset(page)
   await seek(page, 1.5)
   // Aは赤。同じ素材のBは1秒先を表示するため青。
   await expectPixel(analysis, [255, 0, 255, 255])
@@ -444,6 +459,54 @@ test('Differenceは停止した映像を再転送せず、次の停止位置で�
   await seek(page, 2.5)
   await expectPixel(analysis, [0, 0, 0, 255])
   expect(await count()).toBeGreaterThan(settled)
+})
+
+test('Differenceは停止位置でクリップを分割しても同じ画素を表示する', async ({ page }) => {
+  const analysis = await openDifferenceWithOffset(page)
+  await seek(page, 1.5)
+  await expectPixel(analysis, [255, 0, 255, 255])
+
+  await page.locator('[data-track-id="track-a"] [data-clip]').click({ button: 'right' })
+  await page.getByText('Split at Playhead', { exact: true }).click({ timeout: 5_000 })
+  await expect(page.locator('[data-clip]')).toHaveCount(3)
+  // 分割前のキャンバスを読まないよう、分割後の再描画を待つ。
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  )
+  await expectPixel(analysis, [255, 0, 255, 255])
+})
+
+test('Differenceは提示通知が途絶えても停止シーク後に差分画素率を更新する', async ({ page }) => {
+  await page.addInitScript(() => {
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return request.call(this, (now, metadata) => {
+        if (!document.documentElement.hasAttribute('data-suppress-video-presentation')) {
+          callback(now, metadata)
+        }
+      })
+    }
+  })
+  const analysis = await openDifferenceWithOffset(page)
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    useProjectStore.getState().setWebGLComparisonSettings({ showMetricsOverlay: true })
+  })
+  const diffPixels = page.getByText('Diff Pixels:', { exact: true }).locator('..')
+  await seek(page, 1.5)
+  await expectPixel(analysis, [255, 0, 255, 255])
+  await expect(diffPixels).toContainText('100.0%', { timeout: 10_000 })
+
+  // APIは利用可能なまま、ブラウザーからのフレーム提示通知だけを止める。
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-suppress-video-presentation', '')
+  })
+  await seek(page, 2.5)
+  await expectPixel(analysis, [0, 0, 0, 255])
+  await expect(diffPixels).toHaveText('Diff Pixels:0.0%', { timeout: 10_000 })
 })
 
 test('再表示後に旧PTS通知が一度届いても、新しい通知なしで現在の停止画素へ復旧する', async ({

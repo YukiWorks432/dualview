@@ -28,6 +28,7 @@ interface VideoSurfaceProps {
   dataTrack?: string
   onClick?: (event: MouseEvent<VideoFrameElement>) => void
   onFrameReady?: () => void
+  frameReadyMode?: 'decoded' | 'presented'
 }
 
 const SEEK_TIME_EPSILON_SECONDS = 0.000001
@@ -41,14 +42,14 @@ function assignRef<T>(ref: ForwardedRef<T>, value: T | null) {
 }
 
 export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(function VideoSurface(
-  { media, clip, className, style, dataTrack, onClick, onFrameReady },
+  { media, clip, className, style, dataTrack, onClick, onFrameReady, frameReadyMode = 'presented' },
   forwardedRef,
 ) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const onFrameReadyRef = useRef(onFrameReady)
   const useMediabunny = media.playbackBackend === 'mediabunny'
-  const hasFrameReadyCallback = onFrameReady !== undefined
+  const trackPresentedFrames = frameReadyMode === 'presented' && onFrameReady !== undefined
 
   useLayoutEffect(() => {
     onFrameReadyRef.current = onFrameReady
@@ -64,7 +65,7 @@ export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(fun
 
   useLayoutEffect(() => {
     const video = videoRef.current
-    if (!video || !onFrameReadyRef.current) return
+    if (!video || !trackPresentedFrames) return
 
     const requestVideoFrameCallback = video.requestVideoFrameCallback
     const cancelVideoFrameCallback = video.cancelVideoFrameCallback
@@ -263,6 +264,7 @@ export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(fun
 
     return () => {
       disposed = true
+      delete video.dataset.framePresentedSupported
       video.removeEventListener(VIDEO_FRAME_SEEK_REQUEST_EVENT, handleSeekRequest)
       video.removeEventListener('loadstart', handleLoadStart)
       video.removeEventListener('seeking', handleSeeking)
@@ -271,7 +273,7 @@ export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(fun
       video.removeEventListener('pause', handlePause)
       cancelPendingFrameCallback()
     }
-  }, [hasFrameReadyCallback, clip?.id, clip?.mediaId, media.id, media.url, useMediabunny])
+  }, [trackPresentedFrames, clip?.id, clip?.mediaId, media.id, media.url, useMediabunny])
 
   const setVideoRef = useCallback(
     (node: HTMLVideoElement | null) => {
@@ -304,23 +306,18 @@ export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(fun
       delete event.currentTarget.dataset.framePresentedClipId
       delete event.currentTarget.dataset.framePresentedSeekGeneration
     }
-    if (event.currentTarget.dataset.framePresentedSupported === 'false') {
+    if (event.currentTarget.dataset.framePresentedSupported !== 'true') {
       onFrameReadyRef.current?.()
     }
   }, [])
 
   const handleNativeFrameReady = useCallback((event: SyntheticEvent<HTMLVideoElement>) => {
     const video = event.currentTarget
-    if (!onFrameReadyRef.current) {
-      video.dataset.frameReady = 'true'
-    } else if (video.dataset.framePresentedSupported === 'false') {
-      // フレーム通知APIがない環境でも、通常の比較プレビューを更新する。
-      // 厳密な提示フレームが必要な差分矩形は、別途API非対応を判定する。
-      video.dataset.frameReady = String(
-        !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
-      )
-      onFrameReadyRef.current()
-    }
+    if (video.dataset.framePresentedSupported === 'true') return
+    video.dataset.frameReady = String(
+      !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+    )
+    onFrameReadyRef.current?.()
   }, [])
 
   if (useMediabunny) {

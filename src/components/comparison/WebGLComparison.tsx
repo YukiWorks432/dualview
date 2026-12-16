@@ -993,7 +993,7 @@ export function WebGLComparison() {
                 : 'default',
       }}
     >
-      {/* Video surfaces for texture sources - stable sources, never swapped by flipAB */}
+      {/* 非表示の動画では提示通知が途絶えても、デコード済みフレームで描画と計測を更新する。 */}
       {stableMediaA?.type === 'video' && (
         <VideoSurface
           ref={videoARef}
@@ -1001,6 +1001,7 @@ export function WebGLComparison() {
           clip={activeClipA || firstClipA}
           className="hidden"
           dataTrack="a"
+          frameReadyMode="decoded"
           onFrameReady={requestDraw}
         />
       )}
@@ -1011,6 +1012,7 @@ export function WebGLComparison() {
           clip={activeClipB || firstClipB}
           className="hidden"
           dataTrack="b"
+          frameReadyMode="decoded"
           onFrameReady={requestDraw}
         />
       )}
@@ -1597,7 +1599,7 @@ function updateInputTexture(
     if (source.seeking || source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
     // 非表示の動画要素では、フレーム通知の頻度を再生中の更新判定に使わない。
     if (!playing) {
-      revision = `${source.currentSrc}:${source.dataset.frameSeekGeneration}:${source.currentTime}`
+      revision = `${source.currentSrc}:${source.currentTime}`
     }
   } else {
     if (!isVideoFrameReady(source)) return
