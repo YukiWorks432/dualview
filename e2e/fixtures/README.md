@@ -15,6 +15,8 @@
 | `long-quality-high.webm` / `long-quality-low.webm`       | 1280×720、24 fps、4秒の`testsrc2`。96フレーム区間                 | 長辺640画素への縮小、全解像度、解析中止、拡大・スクロール後の差分レーン |
 | `duration-75s-a.webm` / `duration-75s-b.webm`            | 128×72、24 fps、75秒、1,800フレーム。Bだけ30秒位置に白い1フレーム | 長い区間と低倍率表示でも単一フレームの強調が残ること                    |
 | `split-a.mp4` / `split-b.mp4`                            | 64×64、10 fps、10秒のH.264。Bの4.9〜5.2秒だけ白い3フレーム        | 5秒で分割したときの順序、欠落・重複、子Workerの起動失敗からの復帰       |
+| `split-early-a.mp4`                                      | `split-a.mp4`のキーフレーム間隔を49枚に変更                       | 4.9秒から先行デコードして5秒で分割した場合の差分、再開                  |
+| `scale-uhd.mp4`                                          | 3840×2160、2 fps、3フレーム。細線と右端の変化を含むカラーバー     | 640×360に縮小した全画素の一致                                           |
 | `playback-colors.webm` / `playback-colors.mov`           | 64×64、10 fps、4秒。2秒より前は赤、以降は青                       | シーク、クリップ境界、再読み込み後の実デコード画素と音声開始時刻        |
 
 `playback-colors.webm`には48 kHz・440 HzのモノラルOpus音声を含む。
@@ -71,6 +73,21 @@ for side in a b; do
 done
 ```
 
+`split-early-a.mp4`は4.9秒にキーフレームを置き、5秒にキーフレームがある`split-b.mp4`と比較する。
+
+```bash
+ffmpeg -f lavfi -i 'color=black:s=64x64:r=10:d=10' -an \
+  -c:v libx264 -pix_fmt yuv420p -g 49 -sc_threshold 0 -bf 3 -threads 1 split-early-a.mp4
+```
+
+### 4Kの縮小
+
+```bash
+ffmpeg -f lavfi -i 'smptehdbars=s=3840x2160:r=2:d=1.5' \
+  -vf "drawbox=x=157:y=93:w=2579:h=1173:t=1:color=white,drawbox=x=3834:y=0:w=6:h=2160:t=fill:color=black:enable='eq(n,1)'" \
+  -an -c:v libx264 -pix_fmt yuv420p -g 12 -crf 22 -bf 2 -threads 1 scale-uhd.mp4
+```
+
 ### 動画内音声の解析と取り消し
 
 `audio-stereo.mov` は4秒、48 kHz、997 Hz、振幅0.5の逆相ステレオPCMを含む16 × 16のProRes動画です。音声QAのProRes抽出、標本ピーク、位相、再生時刻と解放を確認します。`audio-long.webm` は120秒、同じ周波数、振幅0.25の逆相ステレオOpusを含み、長尺処理中の素材差替えと待機中の取消を確認します。どちらも合成素材です。
@@ -122,6 +139,10 @@ seeks, clip boundaries, and reloads. Other tiny fixtures are generated black, wh
 
 `split-a.mp4` and `split-b.mp4` are 64×64 H.264 clips at 10 fps. The three white frames in B span
 the 5-second keyframe. The test checks ordering and recovery when the nested worker fails.
+`split-early-a.mp4` moves A’s keyframe to 4.9 seconds to test decoding ahead of the split and resuming.
+
+`scale-uhd.mp4` has three frames of 4K color bars with a thin outline and a change at the right edge.
+The test compares every RGBA value at 640×360 against Mediabunny’s CanvasSink.
 
 `audio-stereo.mov` is a generated four-second 16×16 ProRes video with 48 kHz, 997 Hz,
 amplitude-0.5 antiphase stereo PCM. It checks extraction, sample peak, phase, playback timing,

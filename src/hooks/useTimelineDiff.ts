@@ -82,7 +82,8 @@ function buildSnapshot(): TimelineDiffSnapshot {
   return {
     fingerprint,
     input: {
-      parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF === '1',
+      parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
+      separateScale: true,
       duration: timeline.duration,
       clipsA,
       clipsB,
@@ -132,13 +133,25 @@ function notifyAnalysisSettled(): void {
   analysisSettledListener?.()
 }
 
-function startTimelineDiffAnalysisJob(): void {
-  cancelActiveJob()
-
+function startTimelineDiffAnalysisJob(continuePartial = false): void {
   const snapshot = buildSnapshot()
   const jobId = `timeline-diff-${nextJobNumber++}`
   const store = useTimelineDiffStore.getState()
-  store.beginAnalysis(jobId, snapshot.fingerprint)
+  if (continuePartial && !store.canResume) return
+  if (continuePartial && store.sourceFingerprint !== snapshot.fingerprint) {
+    store.invalidate()
+    return
+  }
+
+  const resume = continuePartial
+    ? {
+        totalFrames: store.totalFrames,
+        intervals: store.frames.map(({ startTime, endTime }) => ({ startTime, endTime })),
+      }
+    : undefined
+  cancelActiveJob()
+  if (resume) store.resumeAnalysis(jobId)
+  else store.beginAnalysis(jobId, snapshot.fingerprint)
 
   if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') {
     useTimelineDiffStore
@@ -178,7 +191,12 @@ function startTimelineDiffAnalysisJob(): void {
       return
     }
 
-    useTimelineDiffStore.getState().finishAnalysis(jobId, event.data.status, event.data.message)
+    const current = useTimelineDiffStore.getState()
+    if (event.data.status === 'stale') {
+      if (current.jobId === jobId) current.invalidate(event.data.message)
+    } else {
+      current.finishAnalysis(jobId, event.data.status, event.data.message, event.data.resumable)
+    }
     worker.terminate()
     activeJob = null
     notifyAnalysisSettled()
@@ -195,7 +213,7 @@ function startTimelineDiffAnalysisJob(): void {
   })
 
   try {
-    worker.postMessage({ type: 'analyze', jobId, input: snapshot.input })
+    worker.postMessage({ type: 'analyze', jobId, input: snapshot.input, resume })
   } catch (error) {
     useTimelineDiffStore
       .getState()
@@ -212,6 +230,10 @@ function startTimelineDiffAnalysisJob(): void {
 
 export function startTimelineDiffAnalysis(): void {
   startTimelineDiffAnalysisJob()
+}
+
+export function resumeTimelineDiffAnalysis(): void {
+  startTimelineDiffAnalysisJob(true)
 }
 
 export function useTimelineDiffLifecycle(): void {

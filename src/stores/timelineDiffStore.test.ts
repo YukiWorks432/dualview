@@ -36,3 +36,62 @@ describe('timeline difference session results', () => {
     expect(useTimelineDiffStore.getState().segments).toHaveLength(0)
   })
 })
+
+describe('resuming a cancelled comparison', () => {
+  it('retains the prefix across a second cancellation and joins a highlight across the restart', () => {
+    const store = useTimelineDiffStore.getState()
+    store.setAreaThreshold(0.02)
+    store.beginAnalysis('first', 'unchanged-input')
+    const first = {
+      startTime: 0,
+      endTime: 1,
+      sampleTime: 0.5,
+      status: 'compared' as const,
+      differenceRate: 0.2,
+      clipAId: 'a',
+      clipBId: 'b',
+    }
+    store.appendFrames('first', [first], 1, 2)
+    store.finishAnalysis('first', 'partial', undefined, true)
+    expect(useTimelineDiffStore.getState().canResume).toBe(true)
+    store.resumeAnalysis('second')
+    store.finishAnalysis('second', 'partial', undefined, true)
+    store.setAreaThreshold(0.15)
+    expect(useTimelineDiffStore.getState()).toMatchObject({
+      canResume: true,
+      progress: 50,
+      completedFrames: 1,
+    })
+    store.resumeAnalysis('third')
+    store.appendFrames('first', [first], 2, 2)
+    store.appendFrames(
+      'third',
+      [{ ...first, startTime: 1, endTime: 2, sampleTime: 1.5, differenceRate: 0.4 }],
+      2,
+      2,
+    )
+    store.finishAnalysis('third', 'complete')
+    const state = useTimelineDiffStore.getState()
+    expect(state.frames).toHaveLength(2)
+    expect(state.segments).toEqual([
+      { startTime: 0, endTime: 2, maxDifferenceTime: 1.5, maxDifferenceRate: 0.4 },
+    ])
+    expect(state.canResume).toBe(false)
+  })
+
+  it('does not offer to reuse a failed interval or an empty prefix', () => {
+    const store = useTimelineDiffStore.getState()
+    store.beginAnalysis('empty', 'input')
+    store.finishAnalysis('empty', 'partial', undefined, true)
+    expect(useTimelineDiffStore.getState().canResume).toBe(false)
+    store.beginAnalysis('failure', 'input')
+    store.appendFrames(
+      'failure',
+      [{ startTime: 0, endTime: 1, sampleTime: 0.5, status: 'error', differenceRate: null }],
+      1,
+      2,
+    )
+    store.finishAnalysis('failure', 'partial', undefined, true)
+    expect(useTimelineDiffStore.getState().canResume).toBe(false)
+  })
+})

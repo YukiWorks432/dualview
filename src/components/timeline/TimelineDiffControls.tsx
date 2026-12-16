@@ -1,7 +1,11 @@
 import { ArrowLeft, ArrowRight, Loader2, Play, Square } from 'lucide-react'
 import { useMemo } from 'react'
 
-import { cancelTimelineDiffAnalysis, startTimelineDiffAnalysis } from '../../hooks/useTimelineDiff'
+import {
+  cancelTimelineDiffAnalysis,
+  resumeTimelineDiffAnalysis,
+  startTimelineDiffAnalysis,
+} from '../../hooks/useTimelineDiff'
 import { findNextTimelineDiffSegment } from '../../lib/media/timelineDiff'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
@@ -34,6 +38,7 @@ export function TimelineDiffControls() {
   const tracks = useTimelineStore((state) => state.tracks)
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
+  const canResume = useTimelineDiffStore((state) => state.canResume)
   const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const resolution = useTimelineDiffStore((state) => state.resolution)
@@ -68,6 +73,15 @@ export function TimelineDiffControls() {
         {status === 'analyzing' ? ` ${progress.toFixed(0)}%` : ''}
       </span>
       {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
+      {canResume && (
+        <button
+          onClick={resumeTimelineDiffAnalysis}
+          className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary hover:bg-surface-hover"
+          title="Continue from the first unanalyzed interval"
+        >
+          <Play className="h-3 w-3" /> Resume
+        </button>
+      )}
       {isRunning ? (
         <button
           onClick={cancelTimelineDiffAnalysis}
