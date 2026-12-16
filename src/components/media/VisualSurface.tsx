@@ -13,6 +13,7 @@ interface VisualSurfaceProps {
   alt?: string
   onClick?: (event: MouseEvent<VisualFrameElement>) => void
   onFrameReady?: () => void
+  frameReadyMode?: 'decoded' | 'presented'
 }
 
 function assignRef<T>(ref: ForwardedRef<T>, value: T | null) {
@@ -25,7 +26,7 @@ function assignRef<T>(ref: ForwardedRef<T>, value: T | null) {
 
 export const VisualSurface = forwardRef<VisualFrameElement, VisualSurfaceProps>(
   function VisualSurface(
-    { media, clip, className, style, dataTrack, alt = '', onClick, onFrameReady },
+    { media, clip, className, style, dataTrack, alt = '', onClick, onFrameReady, frameReadyMode },
     forwardedRef,
   ) {
     if (media.type === 'image') {
@@ -54,6 +55,7 @@ export const VisualSurface = forwardRef<VisualFrameElement, VisualSurfaceProps>(
         dataTrack={dataTrack}
         onClick={onClick}
         onFrameReady={onFrameReady}
+        frameReadyMode={frameReadyMode}
       />
     )
   },

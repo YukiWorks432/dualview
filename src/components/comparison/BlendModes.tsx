@@ -20,7 +20,6 @@ export function BlendModes() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const mediaARef = useRef<VisualFrameElement>(null)
   const mediaBRef = useRef<VisualFrameElement>(null)
-  const animationRef = useRef<number | undefined>(undefined)
   const [frameRevision, setFrameRevision] = useState(0)
 
   const { blendMode } = useProjectStore()
@@ -57,7 +56,7 @@ export function BlendModes() {
   const mediaB = rawMediaB?.type === 'video' || rawMediaB?.type === 'image' ? rawMediaB : null
 
   const renderFrame = useCallback(
-    function renderLoop() {
+    function drawFrame() {
       const canvas = canvasRef.current
       const ctx = canvas?.getContext('2d')
       if (!canvas || !ctx) return
@@ -74,12 +73,7 @@ export function BlendModes() {
 
       const sourceAReady = !mediaA || isVisualFrameReady(sourceA)
       const sourceBReady = !mediaB || isVisualFrameReady(sourceB)
-      if (!sourceAReady || !sourceBReady) {
-        if (isPlaying) {
-          animationRef.current = requestAnimationFrame(renderLoop)
-        }
-        return
-      }
+      if (!sourceAReady || !sourceBReady) return
 
       // Apply zoom and pan transforms (IMG-002)
       ctx.save()
@@ -104,51 +98,54 @@ export function BlendModes() {
       ctx.globalCompositeOperation = 'source-over'
       ctx.restore()
       canvas.dataset.frameReady = 'true'
-
-      if (isPlaying) {
-        animationRef.current = requestAnimationFrame(renderLoop)
-      }
     },
-    [blendMode, isPlaying, mediaA, mediaB, zoom, panX, panY],
+    [blendMode, mediaA, mediaB, zoom, panX, panY],
   )
 
   const handleFrameReady = useCallback(() => {
     setFrameRevision((revision) => revision + 1)
   }, [])
 
-  // Start render loop
-  useEffect(() => {
-    renderFrame()
-
-    return () => {
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current)
-      }
-    }
-  }, [renderFrame, frameRevision])
-
-  // Handle canvas resize
+  // 再生中の予約はこのeffectだけが持つ。リサイズ時は1回だけ描画する。
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas) return
+    const parent = canvas?.parentElement
+    if (!canvas || !parent) return
 
     const resizeCanvas = () => {
-      const parent = canvas.parentElement
-      if (parent) {
-        canvas.width = parent.clientWidth
-        canvas.height = parent.clientHeight
-        renderFrame()
-      }
+      const { clientWidth: width, clientHeight: height } = parent
+      if (canvas.width === width && canvas.height === height) return false
+      if (canvas.width !== width) canvas.width = width
+      if (canvas.height !== height) canvas.height = height
+      return true
     }
 
+    let animation: number | undefined
+    const tick = () => {
+      renderFrame()
+      if (isPlaying && (mediaA || mediaB)) animation = requestAnimationFrame(tick)
+    }
     resizeCanvas()
-    window.addEventListener('resize', resizeCanvas)
-    return () => window.removeEventListener('resize', resizeCanvas)
-  }, [renderFrame])
+    tick()
+
+    const observer = new ResizeObserver(() => {
+      if (resizeCanvas()) renderFrame()
+    })
+    observer.observe(parent)
+    return () => {
+      observer.disconnect()
+      if (animation !== undefined) cancelAnimationFrame(animation)
+    }
+  }, [renderFrame, frameRevision, isPlaying, mediaA, mediaB])
 
   return (
     <div className="relative w-full h-full bg-black" {...containerProps}>
-      <canvas ref={canvasRef} className="w-full h-full" data-frame-ready="false" />
+      <canvas
+        ref={canvasRef}
+        className="w-full h-full"
+        data-testid="blend-preview"
+        data-frame-ready="false"
+      />
 
       {/* Zoom indicator (IMG-002) */}
       {zoom > 1 && (
@@ -175,6 +172,7 @@ export function BlendModes() {
           className="hidden"
           dataTrack="a"
           alt="Track A"
+          frameReadyMode="decoded"
           onFrameReady={handleFrameReady}
         />
       )}
@@ -186,6 +184,7 @@ export function BlendModes() {
           className="hidden"
           dataTrack="b"
           alt="Track B"
+          frameReadyMode="decoded"
           onFrameReady={handleFrameReady}
         />
       )}

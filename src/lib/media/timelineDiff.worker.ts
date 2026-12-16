@@ -10,6 +10,11 @@ import {
   type FrameTiming,
   type TimelineDiffFrameScore,
 } from './timelineDiff'
+import {
+  createTimelineFrameReader,
+  hasDistinctTimestamps,
+  type FrameRequest,
+} from './timelineDiffFrameReader'
 
 interface TimelineDiffSource {
   id: string
@@ -64,26 +69,15 @@ interface PairWorkspace {
   clipB: TimelineClip
   a: FrameReader
   b: FrameReader
-  orderedUntil: number
   width: number
   height: number
 }
 
 interface FrameReader {
   input: Input
-  sink: CanvasSink
-  orderedRead: boolean
-  sequence?: ReturnType<CanvasSink['canvasesAtTimestamps']>
-  last?: { timing: FrameTiming; canvas: HTMLCanvasElement | OffscreenCanvas }
+  pixels: ReturnType<typeof createTimelineFrameReader>
 }
 
-interface FrameRequest {
-  time: number
-  timing: FrameTiming
-}
-
-// 区間の切替や取消に備え、デコーダーに渡す時刻列を小分けにする。
-const ORDERED_BATCH_INTERVALS = 256
 // 先読みで保持するデコード画像の大きさは、今回の検証範囲である4Kまでに抑える。
 const MAX_ORDERED_DECODE_PIXELS = 4096 * 2160
 
@@ -134,7 +128,6 @@ async function openVideoInput(source: TimelineDiffSource): Promise<OpenVideoInpu
 }
 
 function normalizeFrameTimings(packets: FrameTiming[], trackEnd: number): FrameTiming[] {
-  packets.sort((a, b) => a.timestamp - b.timestamp)
   const uniquePackets = packets.filter(
     (packet, index) => index === 0 || packet.timestamp !== packets[index - 1].timestamp,
   )
@@ -177,11 +170,15 @@ async function readSourceMetadata(
       packets.push({ timestamp: packet.timestamp, duration: packet.duration })
     }
 
+    packets.sort((a, b) => a.timestamp - b.timestamp)
     return {
       frames: normalizeFrameTimings(packets, trackEnd),
       displayWidth,
       displayHeight,
-      orderedRead: hasDeltaFrames && codedWidth * codedHeight <= MAX_ORDERED_DECODE_PIXELS,
+      orderedRead:
+        hasDeltaFrames &&
+        codedWidth * codedHeight <= MAX_ORDERED_DECODE_PIXELS &&
+        hasDistinctTimestamps(packets),
     }
   } finally {
     input.dispose()
@@ -265,9 +262,8 @@ async function createPairWorkspace(
     return {
       clipA,
       clipB,
-      a: createFrameReader(openedA, size, sourceA.hasAlpha, metadataA.orderedRead),
-      b: createFrameReader(openedB, size, sourceB.hasAlpha, metadataB.orderedRead),
-      orderedUntil: 0,
+      a: createFrameReader(openedA, size, sourceA.hasAlpha, metadataA.orderedRead, clipA),
+      b: createFrameReader(openedB, size, sourceB.hasAlpha, metadataB.orderedRead, clipB),
       width: size.width,
       height: size.height,
     }
@@ -283,12 +279,11 @@ function createFrameReader(
   size: { width: number; height: number },
   hasAlpha: boolean,
   orderedRead: boolean,
+  clip: TimelineClip,
 ): FrameReader {
-  return {
-    input,
-    sink: new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 }),
-    orderedRead,
-  }
+  const sink = new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 })
+  const sequentialEnd = orderedRead && !clip.reverse ? clip.outPoint : undefined
+  return { input, pixels: createTimelineFrameReader(sink, sequentialEnd) }
 }
 
 function getFrameRequest(
@@ -300,128 +295,6 @@ function getFrameRequest(
   if (time === null) return null
   const timing = findFrameAtMediaTime(frames, time)
   return timing ? { time, timing } : null
-}
-
-async function openOrderedBatch(
-  workspace: PairWorkspace,
-  request: TimelineDiffRequest,
-  eventTimes: readonly number[],
-  start: number,
-  framesA: readonly FrameTiming[],
-  framesB: readonly FrameTiming[],
-): Promise<void> {
-  if (
-    !(workspace.a.orderedRead || workspace.b.orderedRead) ||
-    workspace.clipA.reverse ||
-    workspace.clipB.reverse ||
-    start < workspace.orderedUntil
-  )
-    return
-  await Promise.all([closeSequence(workspace.a), closeSequence(workspace.b)])
-  const timesA: number[] = []
-  const timesB: number[] = []
-  let lastA = workspace.a.last?.timing
-  let lastB = workspace.b.last?.timing
-  const limit = Math.min(start + ORDERED_BATCH_INTERVALS, eventTimes.length - 1)
-  let index = start
-
-  for (; index < limit; index++) {
-    const startTime = eventTimes[index]
-    const endTime = eventTimes[index + 1]
-    if (endTime - startTime <= 1e-7) continue
-    const sampleTime = startTime + (endTime - startTime) / 2
-    if (
-      findActiveClip(request.clipsA, sampleTime) !== workspace.clipA ||
-      findActiveClip(request.clipsB, sampleTime) !== workspace.clipB
-    )
-      break
-
-    const a = getFrameRequest(workspace.clipA, framesA, sampleTime)
-    const b = getFrameRequest(workspace.clipB, framesB, sampleTime)
-    if (!a || !b) break
-    if (a.timing !== lastA) timesA.push(a.time)
-    if (b.timing !== lastB) timesB.push(b.time)
-    lastA = a.timing
-    lastB = b.timing
-  }
-
-  workspace.orderedUntil = index
-  if (workspace.a.orderedRead && timesA.length > 1) {
-    workspace.a.sequence = workspace.a.sink.canvasesAtTimestamps(timesA)
-  }
-  if (workspace.b.orderedRead && timesB.length > 1) {
-    workspace.b.sequence = workspace.b.sink.canvasesAtTimestamps(timesB)
-  }
-}
-
-async function closeSequence(reader: FrameReader): Promise<void> {
-  const sequence = reader.sequence
-  reader.sequence = undefined
-  await sequence?.return()
-}
-
-function get2dContext(canvas: HTMLCanvasElement | OffscreenCanvas) {
-  const context = canvas.getContext('2d', { willReadFrequently: true })
-  if (!context || !('getImageData' in context)) {
-    throw new Error('A 2D canvas context is unavailable in the analysis worker')
-  }
-  return context
-}
-
-function isOpaque(context: ReturnType<typeof get2dContext>): boolean {
-  // 現行の型定義は OffscreenCanvas の属性取得を宣言していない。
-  const actual = context as typeof context & {
-    getContextAttributes?: () => { alpha: boolean }
-  }
-  return actual.getContextAttributes?.()?.alpha === false
-}
-
-async function getFrameCanvas(
-  reader: FrameReader,
-  { timing, time }: FrameRequest,
-): Promise<HTMLCanvasElement | OffscreenCanvas> {
-  if (reader.last?.timing === timing) return reader.last.canvas
-
-  let result
-  if (reader.sequence) {
-    try {
-      const next = await reader.sequence.next()
-      // WebCodecs のタイムスタンプはマイクロ秒単位に丸められる。
-      if (!next.done && next.value && Math.abs(next.value.timestamp - timing.timestamp) <= 1e-6) {
-        result = next.value
-      }
-    } catch {
-      // この時刻の単発取得で復旧できるか確認する。
-    }
-    if (!result) await closeSequence(reader)
-  }
-  result ??= await reader.sink.getCanvas(time)
-  if (!result) throw new Error(`Frame at ${time.toFixed(6)} seconds could not be decoded`)
-
-  reader.last = { timing, canvas: result.canvas }
-  return result.canvas
-}
-
-function compareCanvases(
-  workspace: PairWorkspace,
-  canvasA: HTMLCanvasElement | OffscreenCanvas,
-  canvasB: HTMLCanvasElement | OffscreenCanvas,
-  colorThreshold: number,
-): number {
-  const contextA = get2dContext(canvasA)
-  const contextB = get2dContext(canvasB)
-  const imageA = contextA.getImageData(0, 0, workspace.width, workspace.height)
-  const imageB = contextB.getImageData(0, 0, workspace.width, workspace.height)
-  // 入力の形式ではなく、読み出した画素を保持する描画面の属性で判定する。
-  const bothOpaque = isOpaque(contextA) && isOpaque(contextB)
-  return calculatePixelDifferenceRate(
-    imageA.data,
-    imageB.data,
-    workspace.width,
-    workspace.height,
-    colorThreshold,
-    bothOpaque,
-  )
 }
 
 function makeScore(
@@ -475,7 +348,7 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
     workspace = null
     a.input.dispose()
     b.input.dispose()
-    await Promise.allSettled([closeSequence(a), closeSequence(b)])
+    await Promise.allSettled([a.pixels.close(), b.pixels.close()])
   }
 
   try {
@@ -566,7 +439,10 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
                 ? 'A has no displayed frame'
                 : 'B has no displayed frame'
           score = makeScore(startTime, endTime, clipA, clipB, 'missing', reason)
-          await disposeWorkspace()
+          // 同一クリップ内の記録時刻の隙間は欠落として残し、次の提示時刻を照合する。
+          if (workspace && (workspace.clipA !== clipA || workspace.clipB !== clipB)) {
+            await disposeWorkspace()
+          }
         } else {
           try {
             if (!workspace || workspace.clipA !== clipA || workspace.clipB !== clipB) {
@@ -583,27 +459,21 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
             }
 
             assertNotCancelled(jobId)
-            await openOrderedBatch(
-              workspace,
-              request,
-              eventTimes,
-              index,
-              metadataA.frames,
-              metadataB.frames,
-            )
             // poolSize が1のため、両側を読み終えるまで反復を進めない。
             const [resultA, resultB] = await Promise.allSettled([
-              getFrameCanvas(workspace.a, frameA),
-              getFrameCanvas(workspace.b, frameB),
+              workspace.a.pixels.read(frameA),
+              workspace.b.pixels.read(frameB),
             ])
             assertNotCancelled(jobId)
             if (resultA.status === 'rejected') throw resultA.reason
             if (resultB.status === 'rejected') throw resultB.reason
-            const differenceRate = compareCanvases(
-              workspace,
-              resultA.value,
-              resultB.value,
+            const differenceRate = calculatePixelDifferenceRate(
+              resultA.value.data,
+              resultB.value.data,
+              workspace.width,
+              workspace.height,
               request.colorThreshold,
+              resultA.value.opaque && resultB.value.opaque,
             )
             score = makeScore(
               startTime,
