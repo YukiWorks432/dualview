@@ -1,5 +1,5 @@
 import type { MediaType, TimelineClip } from '../../types'
-import type { FrameTiming, TimelineDiffFrameScore } from './timelineDiff'
+import type { FrameTiming, TimelineDiffFrameInterval, TimelineDiffFrameScore } from './timelineDiff'
 
 export interface TimelineDiffSource {
   id: string
@@ -10,6 +10,7 @@ export interface TimelineDiffSource {
 
 export interface TimelineDiffRequest {
   parallel: boolean
+  separateScale?: boolean
   duration: number
   clipsA: TimelineClip[]
   clipsB: TimelineClip[]
@@ -25,6 +26,11 @@ export interface SourceMetadata {
   orderedRead: boolean
   avcKeyTimes?: Set<number>
   unsupportedReason?: string
+}
+
+export interface ResumePoint {
+  intervals: TimelineDiffFrameInterval[]
+  totalFrames: number
 }
 
 export interface TailRequest {
@@ -47,25 +53,23 @@ export type TimelineDiffWorkerResponse =
   | {
       type: 'finished'
       jobId: string
-      status: 'complete' | 'partial' | 'unsupported' | 'error'
+      status: 'complete' | 'partial' | 'unsupported' | 'error' | 'stale'
+      resumable?: boolean
+      splitIndex?: number
+      tailFrames?: number
+      fallback?: { reason: string; index: number }
       message?: string
     }
 
-// 時刻列が一致する等速・順方向の動画だけを分割する。
+// 再開と並列処理は同じ時刻列を持つ等速・順方向の動画に限る。
 // 比較時刻は分割後も元の時刻列から取り、端数やクリップIDを変えない。
-export function findTimelineDiffSplit(
+export function planTimelineDiff(
   request: TimelineDiffRequest,
   metadata: Map<string, SourceMetadata>,
   times: readonly number[],
-): number | null {
+): { split: number | null } | null {
   const { clipsA, clipsB, resolution, duration } = request
-  if (
-    !request.parallel ||
-    resolution !== 'standard' ||
-    duration < 10 ||
-    clipsA.length !== 1 ||
-    clipsB.length !== 1
-  ) {
+  if (resolution !== 'standard' || clipsA.length !== 1 || clipsB.length !== 1) {
     return null
   }
 
@@ -89,7 +93,10 @@ export function findTimelineDiffSplit(
 
   // 素材の欠落、可変フレームレート、時刻ずれは従来の連続走査へ戻す。
   const step = duration / count
-  let best: number | null = null
+  let common: number | null = null
+  let staggered: number | null = null
+  let keyA = -Infinity
+  let keyB = -Infinity
   for (let i = 0; i < count; i++) {
     const frame = a.frames[i]
     if (
@@ -101,11 +108,33 @@ export function findTimelineDiffSplit(
     )
       return null
 
+    if (!request.parallel || duration < 10) continue
+    const isKeyA = a.avcKeyTimes.has(frame.timestamp)
+    const isKeyB = b.avcKeyTimes.has(frame.timestamp)
+    if (isKeyA) keyA = frame.timestamp
+    if (isKeyB) keyB = frame.timestamp
     if (i < count / 3 || i > (2 * count) / 3) continue
-    if (best !== null && Math.abs(i - count / 2) >= Math.abs(best - count / 2)) continue
-    if (a.avcKeyTimes.has(frame.timestamp) && b.avcKeyTimes.has(frame.timestamp)) best = i
+
+    // 共通キーを優先し、ない場合だけ片側の先行デコードを1秒まで許す。
+    const distance = Math.abs(i - count / 2)
+    if (isKeyA && isKeyB) {
+      if (common === null || distance < Math.abs(common - count / 2)) common = i
+    } else if ((isKeyA || isKeyB) && Math.abs(keyA - keyB) <= 1) {
+      if (staggered === null || distance < Math.abs(staggered - count / 2)) staggered = i
+    }
   }
-  return best
+  return { split: common ?? staggered }
+}
+
+export function matchesResumePoint(resume: ResumePoint, times: readonly number[]): boolean {
+  return (
+    resume.totalFrames === times.length - 1 &&
+    resume.intervals.length > 0 &&
+    resume.intervals.length < resume.totalFrames &&
+    resume.intervals.every(
+      (frame, i) => frame.startTime === times[i] && frame.endTime === times[i + 1],
+    )
+  )
 }
 
 // 後半が先に進んでも画素は渡さず、前半が追いつくまで評価値だけを保留する。
@@ -118,6 +147,8 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
   let offset = 0
   let wake: (() => void) | undefined
 
+  let failure: string | undefined
+
   function stop() {
     if (closed) return
     closed = true
@@ -126,14 +157,29 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
     wake?.()
   }
 
+  function fail(reason: string) {
+    failure = reason
+    stop()
+  }
+
   worker.onmessage = ({ data }: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (closed || data.jobId !== request.jobId) return
-    if (
-      data.type === 'finished' ||
-      data.completedFrames !== received + data.frames.length ||
-      data.frames.some((frame) => frame.status !== 'compared')
-    ) {
+    if (data.type === 'finished') {
+      if (data.status !== 'complete') failure = data.status
       stop()
+      return
+    }
+    if (
+      data.totalFrames !== request.eventTimes.length - 1 ||
+      data.completedFrames !== received + data.frames.length ||
+      data.frames.some(
+        (frame, i) =>
+          frame.status !== 'compared' ||
+          frame.startTime !== request.eventTimes[received + i] ||
+          frame.endTime !== request.eventTimes[received + i + 1],
+      )
+    ) {
+      fail('invalid-progress')
       return
     }
     received = data.completedFrames
@@ -142,20 +188,20 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
   }
   worker.onerror = (event) => {
     event.preventDefault()
-    stop()
+    fail('worker-error')
   }
-  worker.onmessageerror = stop
+  worker.onmessageerror = () => fail('message-error')
   signal.addEventListener('abort', stop)
   try {
     worker.postMessage(request)
   } catch {
-    stop()
+    fail('startup')
   }
 
   async function take() {
     if (!closed && !pending.length) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(stop, 5000)
+        const timer = setTimeout(() => fail('timeout'), 5000)
         wake = () => {
           clearTimeout(timer)
           wake = undefined
@@ -171,5 +217,11 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
     }
     return frames
   }
-  return { stop, take }
+  return {
+    stop,
+    take,
+    get failure() {
+      return failure
+    },
+  }
 }

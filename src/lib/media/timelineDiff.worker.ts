@@ -16,7 +16,9 @@ import {
   type FrameRequest,
 } from './timelineDiffFrameReader'
 import {
-  findTimelineDiffSplit,
+  planTimelineDiff,
+  matchesResumePoint,
+  type ResumePoint,
   startTimelineDiffTail,
   type SourceMetadata,
   type TailRequest,
@@ -24,9 +26,10 @@ import {
   type TimelineDiffSource,
   type TimelineDiffWorkerResponse,
 } from './timelineDiffParallel'
+import { createUhdScaler } from './timelineDiffScale'
 
 type WorkerRequest =
-  | { type: 'analyze'; jobId: string; input: TimelineDiffRequest }
+  | { type: 'analyze'; jobId: string; input: TimelineDiffRequest; resume?: ResumePoint }
   | TailRequest
   | { type: 'cancel'; jobId: string }
 
@@ -45,6 +48,7 @@ interface PairWorkspace {
 }
 
 interface FrameReader {
+  track: OpenVideoInput['track']
   input: Input
   pixels: ReturnType<typeof createTimelineFrameReader>
 }
@@ -52,6 +56,7 @@ interface FrameReader {
 // 先読みで保持するデコード画像の大きさは、今回の検証範囲である4Kまでに抑える。
 const MAX_ORDERED_DECODE_PIXELS = 4096 * 2160
 
+class StaleResumeError extends Error {}
 class UnsupportedMediaError extends Error {}
 class CancelledAnalysisError extends Error {}
 
@@ -227,9 +232,9 @@ async function createPairWorkspace(
   sourceB: TimelineDiffSource,
   metadataA: SourceMetadata,
   metadataB: SourceMetadata,
-  resolution: 'standard' | 'detailed',
+  request: TimelineDiffRequest,
 ): Promise<PairWorkspace> {
-  const size = getComparisonSize(metadataA, metadataB, resolution)
+  const size = getComparisonSize(metadataA, metadataB, request.resolution)
   const openedA = await openVideoInput(sourceA)
   let openedB: OpenVideoInput
   try {
@@ -240,11 +245,24 @@ async function createPairWorkspace(
   }
 
   try {
+    const scale =
+      request.separateScale &&
+      request.resolution === 'standard' &&
+      !clipA.reverse &&
+      !clipB.reverse &&
+      !sourceA.hasAlpha &&
+      !sourceB.hasAlpha &&
+      [metadataA, metadataB].every(
+        (m) =>
+          m.avcKeyTimes && m.orderedRead && m.displayWidth === 3840 && m.displayHeight === 2160,
+      )
+        ? createUhdScaler()
+        : null
     return {
       clipA,
       clipB,
-      a: createFrameReader(openedA, size, sourceA.hasAlpha, metadataA.orderedRead, clipA),
-      b: createFrameReader(openedB, size, sourceB.hasAlpha, metadataB.orderedRead, clipB),
+      a: createFrameReader(openedA, size, sourceA.hasAlpha, metadataA.orderedRead, clipA, scale),
+      b: createFrameReader(openedB, size, sourceB.hasAlpha, metadataB.orderedRead, clipB, scale),
       width: size.width,
       height: size.height,
     }
@@ -261,10 +279,28 @@ function createFrameReader(
   hasAlpha: boolean,
   orderedRead: boolean,
   clip: TimelineClip,
+  scale: ReturnType<typeof createUhdScaler>,
 ): FrameReader {
   const sink = new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 })
   const sequentialEnd = orderedRead && !clip.reverse ? clip.outPoint : undefined
-  return { input, pixels: createTimelineFrameReader(sink, sequentialEnd) }
+  return {
+    input,
+    track,
+    pixels: createTimelineFrameReader(scale ? scale(track, sink) : sink, sequentialEnd),
+  }
+}
+
+// コンテナのキー情報だけで先行デコード量を決めず、実際のパケットでも確認する。
+async function canStartTail(pair: PairWorkspace, timestamp: number): Promise<boolean> {
+  const keys = await Promise.all(
+    [pair.a, pair.b].map(({ track }) =>
+      new EncodedPacketSink(track).getKeyPacket(timestamp, { verifyKeyPackets: true }),
+    ),
+  )
+  return (
+    keys.every((key) => key && key.timestamp <= timestamp && timestamp - key.timestamp <= 1) &&
+    keys.some((key) => key?.timestamp === timestamp)
+  )
 }
 
 function getFrameRequest(
@@ -308,6 +344,10 @@ async function analyze(
   const sources = new Map(request.sources.map((source) => [source.id, source]))
   const mediaIds = new Set([...request.clipsA, ...request.clipsB].map((clip) => clip.mediaId))
   let workspace: PairWorkspace | null = null
+  const resume = message.type === 'analyze' ? message.resume : undefined
+  let resumable = !!resume
+  let tailFrames = 0
+  let fallback: { reason: string; index: number } | undefined
   let completedFrames = 0
   let totalFrames = 0
   let batch: TimelineDiffFrameScore[] = []
@@ -350,7 +390,7 @@ async function analyze(
     const metadataByMediaId =
       message.type === 'tail'
         ? message.metadata
-        : await scanSources(scanList, jobId, request.parallel)
+        : await scanSources(scanList, jobId, request.resolution === 'standard')
     const eventTimes =
       message.type === 'tail'
         ? message.eventTimes
@@ -362,14 +402,28 @@ async function analyze(
           )
     totalFrames = Math.max(0, eventTimes.length - 1)
 
+    const plan =
+      message.type === 'analyze' ? planTimelineDiff(request, metadataByMediaId, eventTimes) : null
+    resumable = plan !== null
+    if (resume && (!plan || !matchesResumePoint(resume, eventTimes))) {
+      throw new StaleResumeError('The frame timing changed. Run a new analysis.')
+    }
+    const firstIndex =
+      message.type === 'tail' ? message.startIndex : (resume?.intervals.length ?? 0)
+    completedFrames = firstIndex
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
-    const split =
-      message.type === 'analyze' &&
+    const split = plan?.split ?? null
+    const canSplit =
+      split !== null &&
+      firstIndex < split &&
       navigator.hardwareConcurrency >= 4 &&
       (memory === undefined || memory > 4)
-        ? findTimelineDiffSplit(request, metadataByMediaId, eventTimes)
-        : null
-    const firstIndex = message.type === 'tail' ? message.startIndex : 0
+    if (message.type === 'analyze' && request.parallel && !canSplit) {
+      fallback = {
+        reason: split === null ? 'ineligible' : firstIndex >= split ? 'past-split' : 'device',
+        index: firstIndex,
+      }
+    }
     for (let index = firstIndex; index < totalFrames; index++) {
       assertNotCancelled(jobId)
       if (tail && index === split) {
@@ -379,11 +433,13 @@ async function analyze(
           const frames = await tail.take()
           assertNotCancelled(jobId)
           if (frames.length === 0) break
+          tailFrames += frames.length
           index += frames.length
           completedFrames = index
           batch = frames
           flushProgress()
         }
+        if (index < totalFrames) fallback = { reason: tail.failure ?? 'incomplete', index }
         tail.stop()
         tail = undefined
         if (index >= totalFrames) break
@@ -467,7 +523,7 @@ async function analyze(
                 sourceB,
                 metadataA,
                 metadataB,
-                request.resolution,
+                request,
               )
             }
 
@@ -514,6 +570,7 @@ async function analyze(
 
       if (tail && score.status !== 'compared') {
         // 並列時の資源不足と素材固有の失敗を区別するため、単独で同じ区間を再試行する。
+        fallback = { reason: 'parent-error', index }
         tail.stop()
         tail = undefined
         index--
@@ -521,21 +578,37 @@ async function analyze(
       }
       batch.push(score)
       completedFrames = index + 1
-      if (index === 0 && split !== null && score.status === 'compared') {
+      if (index === firstIndex && canSplit && score.status !== 'compared') {
+        fallback = { reason: 'first-frame', index }
+      }
+      if (
+        index === firstIndex &&
+        canSplit &&
+        workspace &&
+        metadataA &&
+        score.status === 'compared'
+      ) {
         flushProgress()
         try {
-          tail = startTimelineDiffTail(
-            {
-              type: 'tail',
-              jobId,
-              input: request,
-              metadata: metadataByMediaId,
-              eventTimes,
-              startIndex: split,
-            },
-            signal,
-          )
+          if (await canStartTail(workspace, metadataA.frames[split].timestamp)) {
+            assertNotCancelled(jobId)
+            tail = startTimelineDiffTail(
+              {
+                type: 'tail',
+                jobId,
+                input: request,
+                metadata: metadataByMediaId,
+                eventTimes,
+                startIndex: split,
+              },
+              signal,
+            )
+          } else {
+            fallback = { reason: 'keyframe', index }
+          }
         } catch {
+          assertNotCancelled(jobId)
+          fallback = { reason: 'startup', index }
           // 子Workerを起動できない環境ではそのまま全編を走査する。
         }
       }
@@ -547,6 +620,9 @@ async function analyze(
       type: 'finished',
       jobId,
       status: 'complete',
+      splitIndex: split ?? undefined,
+      tailFrames,
+      fallback,
       message: `Compared ${completedFrames} timeline intervals. Unavailable intervals remain marked in the lane.`,
     }
   } catch (error) {
@@ -555,8 +631,11 @@ async function analyze(
         type: 'finished',
         jobId,
         status: 'partial',
+        resumable,
         message: 'Analysis cancelled. Results cover the inspected portion only.',
       }
+    } else if (error instanceof StaleResumeError) {
+      outcome = { type: 'finished', jobId, status: 'stale', message: error.message }
     } else {
       const unsupported = error instanceof UnsupportedMediaError
       outcome = {

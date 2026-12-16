@@ -529,3 +529,70 @@ test('measures both resolutions on long high-resolution video and preserves lane
     )
     .toBeGreaterThan(0)
 })
+
+test('resumes an unchanged prefix, keeps a highlight spanning the cut and invalidates edited inputs', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  const avc = await page.evaluate(
+    async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.64000a' })).supported,
+  )
+  test.skip(!avc, 'This Chromium build does not support H.264 decoding.')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  const parallel = page.getByRole('checkbox', { name: 'Parallel' })
+  await parallel.check()
+  await uploadToTrack(page, 'Media A', 'split-early-a.mp4')
+  await uploadToTrack(page, 'Media B', 'split-b.mp4')
+  const complete = page.getByText('Complete', { exact: true }).first()
+  await expect(complete).toBeVisible({ timeout: 30000 })
+  // 短い動画の完走とクリックの競合を避け、実測した先頭50件だけを確定した状態にする。
+  const seed = () =>
+    page.evaluate(async () => {
+      const { useTimelineDiffStore: store } = await import('/src/stores/timelineDiffStore.ts')
+      const state = store.getState()
+      const { frames, segments, sourceFingerprint } = state
+      state.beginAnalysis('interrupted', sourceFingerprint)
+      state.appendFrames('interrupted', frames.slice(0, 50), 50, frames.length)
+      state.finishAnalysis('interrupted', 'partial', undefined, true)
+      return { frames, segments }
+    })
+  const expected = await seed()
+  expect(expected.frames).toHaveLength(100)
+  expect(expected.segments).toHaveLength(1)
+  expect(expected.segments[0].startTime).toBeCloseTo(4.9)
+  expect(expected.segments[0].endTime).toBeCloseTo(5.2)
+  const resume = page.getByRole('button', { name: 'Resume', exact: true })
+  await expect(resume).toBeVisible()
+  await parallel.uncheck()
+  await page.getByRole('slider', { name: 'Highlight area threshold' }).press('ArrowRight')
+  await resume.click()
+  await expect(complete).toBeVisible()
+  const resumed = await page.evaluate(async () => {
+    const { useTimelineDiffStore: store } = await import('/src/stores/timelineDiffStore.ts')
+    const { frames, segments } = store.getState()
+    return { frames, segments }
+  })
+  expect(resumed).toEqual(expected)
+  await expect(resume).toHaveCount(0)
+  await seed()
+  await expect(resume).toBeVisible()
+  await page.getByRole('slider', { name: 'Pixel difference threshold' }).press('ArrowRight')
+  await expect(page.getByText('Outdated', { exact: true }).first()).toBeVisible()
+  await expect(resume).toHaveCount(0)
+  await page.getByRole('button', { name: 'Analyze', exact: true }).click()
+  await expect(complete).toBeVisible()
+  await seed()
+  await page.evaluate(async () => {
+    const { useMediaStore: media } = await import('/src/stores/mediaStore.ts')
+    const files = [...media.getState().files]
+    const { file } = files[0]
+    files[0] = {
+      ...files[0],
+      file: new File([file], file.name, { type: file.type, lastModified: file.lastModified }),
+    }
+    media.setState({ files })
+  })
+  await expect(page.getByText('Outdated', { exact: true }).first()).toBeVisible()
+  await expect(resume).toHaveCount(0)
+})

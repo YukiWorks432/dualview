@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { collectTimelineDiffEventTimes, type TimelineDiffFrameScore } from './timelineDiff'
 import {
-  findTimelineDiffSplit,
+  planTimelineDiff,
+  matchesResumePoint,
   startTimelineDiffTail,
   type SourceMetadata,
   type TailRequest,
@@ -51,13 +52,54 @@ function example() {
 describe('timeline difference partitioning', () => {
   it('selects the common keyframe closest to the middle, preserving the original time grid', () => {
     const { input, metadata, eventTimes } = example()
-    expect(findTimelineDiffSplit(input, metadata, eventTimes)).toBe(5)
+    expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(5)
   })
 
   it('keeps a single scan if the only common keys are near the ends', () => {
     const { input, metadata, eventTimes, b } = example()
+    b.avcKeyTimes = new Set([0, 8, 11])
+    expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBeNull()
+  })
+
+  it('allows one second of preceding decode only if no common middle key exists', () => {
+    const { input, metadata, eventTimes, b } = example()
     b.avcKeyTimes = new Set([0, 7, 11])
-    expect(findTimelineDiffSplit(input, metadata, eventTimes)).toBeNull()
+    expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(7)
+    b.avcKeyTimes.add(4)
+    expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(4)
+  })
+
+  it.each([
+    [150, 4500],
+    [120, 4200],
+    [151, 4530],
+  ])(
+    'plans a five-minute 30 fps comparison with keyframes every 150 and %i frames',
+    (period, expected) => {
+      const { input, metadata, a, b } = example()
+      input.duration = 300
+      for (const clip of [...input.clipsA, ...input.clipsB]) {
+        clip.outPoint = clip.endTime = 300
+      }
+      const times = Array.from({ length: 9001 }, (_, index) => index / 30)
+      for (const track of [a, b]) {
+        track.frames = times.slice(0, -1).map((timestamp) => ({ timestamp, duration: 1 / 30 }))
+        track.avcKeyTimes = new Set(times.filter((_, i) => i % (track === a ? 150 : period) === 0))
+      }
+      expect(planTimelineDiff(input, metadata, times)?.split).toBe(expected)
+    },
+  )
+
+  it('requires every committed boundary and the original length to resume', () => {
+    const intervals = [
+      { startTime: 0, endTime: 1 },
+      { startTime: 1, endTime: 2 },
+    ]
+    const resume = { intervals, totalFrames: 3 }
+    expect(matchesResumePoint(resume, [0, 1, 2, 3])).toBe(true)
+    expect(matchesResumePoint(resume, [0, 0.9, 2, 3])).toBe(false)
+    expect(matchesResumePoint(resume, [0, 1, 2, 3, 4])).toBe(false)
+    expect(matchesResumePoint({ ...resume, intervals: [] }, [0, 1, 2, 3])).toBe(false)
   })
 
   it.each([
@@ -126,7 +168,7 @@ describe('timeline difference partitioning', () => {
     (_, change) => {
       const data = example()
       change(data)
-      expect(findTimelineDiffSplit(data.input, data.metadata, data.eventTimes)).toBeNull()
+      expect(planTimelineDiff(data.input, data.metadata, data.eventTimes)?.split ?? null).toBeNull()
     },
   )
 })
@@ -156,7 +198,11 @@ function startTail() {
     },
   )
   const tail = startTimelineDiffTail(request, abort.signal)
-  function frame(startTime: number, status: TimelineDiffFrameScore['status'] = 'compared') {
+  function frame(
+    startTime: number,
+    status: TimelineDiffFrameScore['status'] = 'compared',
+    endTime = startTime + 1,
+  ) {
     send({
       type: 'progress',
       jobId: 'job',
@@ -165,7 +211,7 @@ function startTail() {
       frames: [
         {
           startTime,
-          endTime: startTime + 1,
+          endTime,
           sampleTime: startTime + 0.5,
           differenceRate: 0.125,
           status,
@@ -182,13 +228,14 @@ describe('timeline difference tail delivery', () => {
     vi.useRealTimers()
   })
 
-  it.each(['gap', 'error'])(
+  it.each(['gap', 'error', 'wrong interval'])(
     'returns only the contiguous successes before a %s for serial recovery',
     async (failure) => {
       const { tail, frame, terminate } = startTail()
       frame(5)
       frame(6)
       if (failure === 'gap') frame(8)
+      else if (failure === 'wrong interval') frame(7, 'compared', 8.1)
       else frame(7, 'error')
       expect((await tail.take()).map((f) => f.startTime)).toEqual([5, 6])
       expect(await tail.take()).toEqual([])
