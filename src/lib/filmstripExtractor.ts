@@ -29,6 +29,8 @@ const extractions = new Map<string, Extraction>()
 const MAX_CACHE_SIZE = 50
 const fileIds = new WeakMap<File, number>()
 let nextFileId = 0
+let extractionRunning = false
+const waitingExtractions = new Set<() => void>()
 
 function fileIdentity(file?: File): number {
   if (!file) return 0
@@ -95,7 +97,9 @@ export function extractFilmstrip(
     promise: Promise.resolve(null),
   }
   extractions.set(key, entry)
-  entry.promise = performExtraction(mediaId, videoUrl, duration, cfg, controller.signal)
+  entry.promise = queueExtraction(controller.signal, () =>
+    performExtraction(mediaId, videoUrl, duration, cfg, controller.signal),
+  )
     .catch((error) => {
       console.warn('Failed to extract filmstrip:', error)
       return null
@@ -109,6 +113,36 @@ export function extractFilmstrip(
   return entry.promise
 }
 
+function queueExtraction(
+  signal: AbortSignal,
+  extract: () => Promise<FilmstripData | null>,
+): Promise<FilmstripData | null> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      waitingExtractions.delete(start)
+      resolve(null)
+    }
+    const start = () => {
+      waitingExtractions.delete(start)
+      signal.removeEventListener('abort', cancel)
+      extractionRunning = true
+      void extract()
+        .then(resolve, reject)
+        .finally(() => {
+          extractionRunning = false
+          waitingExtractions.values().next().value?.()
+        })
+    }
+    // 抽出用の動画デコーダーを1本に絞る。待機中は抽出の制限時間を消費しない。
+    if (extractionRunning) {
+      waitingExtractions.add(start)
+      signal.addEventListener('abort', cancel, { once: true })
+    } else {
+      start()
+    }
+  })
+}
+
 /**
  * Perform the actual frame extraction
  */
@@ -120,6 +154,10 @@ async function performExtraction(
   signal: AbortSignal,
 ): Promise<FilmstripData | null> {
   return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(null)
+      return
+    }
     const video = document.createElement('video')
     video.crossOrigin = 'anonymous'
     video.preload = 'metadata'

@@ -57,9 +57,8 @@ export function isPausedVisualFrameReady(
   const expectedMediaTime = calculateMediaTime(timelineTime, clip)
   if (expectedMediaTime === null) return false
 
-  // 通知APIがないブラウザーのプレビューは、現在の素材・クリップ・時刻と
-  // 通常のシーク完了から判定する。差分矩形のAPI必須条件は利用側で維持する。
-  if (source instanceof HTMLVideoElement && source.dataset.framePresentedSupported === 'false') {
+  // 提示通知を使わないプレビューは、デコード済みの素材・クリップ・時刻を確認する。
+  if (source instanceof HTMLVideoElement && source.dataset.framePresentedSupported !== 'true') {
     return (
       isVisualFrameReady(source) &&
       source.paused &&

@@ -157,15 +157,7 @@ export function createPixelDifferenceMask(
   height: number,
   colorThreshold: number,
 ): { mask: Uint8ClampedArray; differentPixels: number } {
-  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
-    throw new RangeError('Comparison image dimensions must be positive integers')
-  }
-
-  const expectedLength = width * height * 4
-  if (imageA.length !== expectedLength || imageB.length !== expectedLength) {
-    throw new RangeError('Comparison image data must contain one RGBA value per pixel')
-  }
-
+  const expectedLength = validateComparisonImages(imageA, imageB, width, height)
   const mask = new Uint8ClampedArray(expectedLength)
   pixelmatch(imageA, imageB, mask, width, height, {
     threshold: colorThreshold,
@@ -189,13 +181,38 @@ export function createPixelDifferenceMask(
   return { mask, differentPixels }
 }
 
+function validateComparisonImages(
+  imageA: Uint8Array | Uint8ClampedArray,
+  imageB: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+): number {
+  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+    throw new RangeError('Comparison image dimensions must be positive integers')
+  }
+  const length = width * height * 4
+  if (imageA.length !== length || imageB.length !== length) {
+    throw new RangeError('Comparison image data must contain one RGBA value per pixel')
+  }
+  return length
+}
+
 export function calculatePixelDifferenceRate(
   imageA: Uint8Array | Uint8ClampedArray,
   imageB: Uint8Array | Uint8ClampedArray,
   width: number,
   height: number,
   colorThreshold: number,
+  bothOpaque = false,
 ): number {
+  if (bothOpaque) {
+    validateComparisonImages(imageA, imageB, width, height)
+    const count = pixelmatch(imageA, imageB, null, width, height, {
+      threshold: colorThreshold,
+      includeAA: true,
+    })
+    return count / (width * height)
+  }
   const { differentPixels } = createPixelDifferenceMask(
     imageA,
     imageB,

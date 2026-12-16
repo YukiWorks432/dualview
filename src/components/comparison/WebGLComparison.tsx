@@ -34,6 +34,7 @@ import { isPlainShortcut } from '../../lib/keyboardShortcuts'
 import { SUPPORTED_MEDIA_ACCEPT } from '../../lib/media/fileTypes'
 import {
   getVisualFrameDimensions,
+  isPausedVisualFrameReady,
   isVideoFrameReady,
   type VideoFrameElement,
   type VisualFrameElement,
@@ -61,6 +62,11 @@ import { TemporalDiffGraph } from './TemporalDiffGraph'
 import { WebGLPresetsPanel, PresetsToggle } from './WebGLPresetsPanel'
 import { WebGLSplitView, SplitViewToggle } from './WebGLSplitView'
 
+interface UploadedFrame {
+  source: VisualFrameElement
+  revision: string
+}
+
 export function WebGLComparison() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -69,7 +75,9 @@ export function WebGLComparison() {
   const videoBRef = useRef<VideoFrameElement>(null)
   const imgARef = useRef<HTMLImageElement>(null)
   const imgBRef = useRef<HTMLImageElement>(null)
-  const animationRef = useRef<number>(0)
+  const requestDrawRef = useRef<() => void>(() => {})
+  const requestDraw = useCallback(() => requestDrawRef.current(), [])
+  const uploaded = useRef<Partial<Record<'A' | 'B', UploadedFrame>>>({})
   const metricsTimerRef = useRef<number>(0)
   const lastMetricsTimeRef = useRef<number>(0)
 
@@ -136,7 +144,7 @@ export function WebGLComparison() {
   // File upload refs for empty state
   const fileInputRef = useRef<HTMLInputElement>(null)
   const currentUploadTarget = useRef<{ track: 'a' | 'b' } | null>(null)
-  const { currentTime } = usePlaybackStore()
+  const { currentTime, isPlaying } = usePlaybackStore()
 
   // Get active media from tracks
   const trackA = tracks.find((t) => t.type === 'a')
@@ -185,12 +193,6 @@ export function WebGLComparison() {
   useEffect(() => {
     if (!canvasRef.current || !containerRef.current) return
 
-    // Check WebGL support
-    if (!WebGLComparisonRenderer.isSupported()) {
-      setIsSupported(false)
-      return
-    }
-
     const container = containerRef.current
     const canvas = canvasRef.current
     let isCleanedUp = false
@@ -211,6 +213,11 @@ export function WebGLComparison() {
         return
       }
 
+      if (!WebGLComparisonRenderer.isSupported()) {
+        setIsSupported(false)
+        return
+      }
+
       // Set canvas dimensions with minimum
       width = Math.max(Math.round(width), 640)
       height = Math.max(Math.round(height), 480)
@@ -220,9 +227,10 @@ export function WebGLComparison() {
 
       const renderer = new WebGLComparisonRenderer(canvas)
       rendererRef.current = renderer
+      uploaded.current = {}
 
-      // Set the mode from store
-      renderer.setMode(webglComparisonSettings.mode)
+      renderer.setMode(useProjectStore.getState().webglComparisonSettings.mode)
+      requestDraw()
     }
 
     // Wait a frame to ensure container is laid out
@@ -236,15 +244,15 @@ export function WebGLComparison() {
         rendererRef.current = null
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []) // Intentionally empty - mode changes handled by separate effect
+  }, [requestDraw])
 
   // Update mode when settings change
   useEffect(() => {
     if (rendererRef.current) {
       rendererRef.current.setMode(webglComparisonSettings.mode)
+      requestDraw()
     }
-  }, [webglComparisonSettings.mode])
+  }, [webglComparisonSettings.mode, requestDraw])
 
   // Handle resize
   useEffect(() => {
@@ -276,6 +284,7 @@ export function WebGLComparison() {
       // Only update if renderer exists and dimensions changed
       if (rendererRef.current) {
         rendererRef.current.resize(w, h)
+        requestDraw()
       } else {
         // If no renderer yet, just set canvas dimensions
         canvas.width = Math.max(w, 100)
@@ -285,15 +294,12 @@ export function WebGLComparison() {
 
     resizeObserver.observe(container)
     return () => resizeObserver.disconnect()
-  }, [])
+  }, [requestDraw])
 
   // Render function - uses stable media sources, flipAB only swaps texture assignment
   const render = useCallback(() => {
     const renderer = rendererRef.current
-    if (!renderer) {
-      animationRef.current = requestAnimationFrame(render)
-      return
-    }
+    if (!renderer) return
 
     // Get current settings from store to avoid stale closure issues
     const settings = useProjectStore.getState().webglComparisonSettings
@@ -307,26 +313,22 @@ export function WebGLComparison() {
     const imgBSource = flipAB ? imgARef.current : imgBRef.current
     const mediaForA = flipAB ? stableMediaB : stableMediaA
     const mediaForB = flipAB ? stableMediaA : stableMediaB
-    const imgLoadedA = flipAB ? imagesLoaded.b : imagesLoaded.a
-    const imgLoadedB = flipAB ? imagesLoaded.a : imagesLoaded.b
-
-    // Update texture A
-    if (mediaForA) {
-      if (mediaForA.type === 'video' && textureASource && isVideoFrameReady(textureASource)) {
-        renderer.updateTexture('A', textureASource)
-      } else if (mediaForA.type === 'image' && imgASource && imgLoadedA) {
-        renderer.updateTexture('A', imgASource)
-      }
+    const sourceA = mediaForA?.type === 'video' ? textureASource : imgASource
+    const sourceB = mediaForB?.type === 'video' ? textureBSource : imgBSource
+    const playback = usePlaybackStore.getState()
+    const clipA = flipAB ? activeClipB : activeClipA
+    const clipB = flipAB ? activeClipA : activeClipB
+    if (
+      !playback.isPlaying &&
+      ((clipA && (!sourceA || !isPausedVisualFrameReady(sourceA, clipA, playback.currentTime))) ||
+        (clipB && (!sourceB || !isPausedVisualFrameReady(sourceB, clipB, playback.currentTime))))
+    ) {
+      renderer.clear()
+      return
     }
 
-    // Update texture B
-    if (mediaForB) {
-      if (mediaForB.type === 'video' && textureBSource && isVideoFrameReady(textureBSource)) {
-        renderer.updateTexture('B', textureBSource)
-      } else if (mediaForB.type === 'image' && imgBSource && imgLoadedB) {
-        renderer.updateTexture('B', imgBSource)
-      }
-    }
+    updateInputTexture(renderer, uploaded.current, 'A', sourceA, playback.isPlaying)
+    updateInputTexture(renderer, uploaded.current, 'B', sourceB, playback.isPlaying)
 
     // Get media dimensions for aspect ratio correction
     let textureAWidth = 1920,
@@ -374,21 +376,35 @@ export function WebGLComparison() {
       textureBWidth,
       textureBHeight,
     })
+  }, [stableMediaA, stableMediaB, activeClipA, activeClipB, mousePos])
 
-    // Continue animation loop
-    animationRef.current = requestAnimationFrame(render)
-  }, [stableMediaA, stableMediaB, mousePos, imagesLoaded])
-
-  // Start render loop
+  const animated = ['video-flicker', 'exposure-zebra', 'exposure-zebra-compare'].includes(
+    webglComparisonSettings.mode,
+  )
   useEffect(() => {
-    animationRef.current = requestAnimationFrame(render)
-
-    return () => {
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current)
-      }
+    if (!isSupported) return
+    let pending: number | null = null
+    const schedule = () => {
+      if (pending !== null) return
+      pending = requestAnimationFrame(() => {
+        pending = null
+        render()
+        if (isPlaying || animated) schedule()
+      })
     }
-  }, [render])
+    requestDrawRef.current = schedule
+    schedule()
+    return () => {
+      requestDrawRef.current = () => {}
+      if (pending !== null) cancelAnimationFrame(pending)
+    }
+  }, [render, isPlaying, animated, isSupported])
+
+  useEffect(() => {
+    requestDraw()
+    document.addEventListener('visibilitychange', requestDraw)
+    return () => document.removeEventListener('visibilitychange', requestDraw)
+  }, [requestDraw, webglComparisonSettings, imagesLoaded])
 
   // WEBGL-001: Compute metrics periodically (every 500ms)
   // Uses stable media sources and respects flipAB for correct A/B mapping
@@ -486,7 +502,10 @@ export function WebGLComparison() {
       const y = 1.0 - (e.clientY - rect.top) / rect.height // Flip Y for WebGL
       const yScreen = (e.clientY - rect.top) / rect.height // Normal Y for ROI
       setMousePos({ x, y })
-      setScreenMousePos({ x: e.clientX - rect.left, y: e.clientY - rect.top })
+      setScreenMousePos({
+        x: Math.min(e.clientX - rect.left + 20, (containerRef.current?.offsetWidth || 400) - 180),
+        y: Math.min(e.clientY - rect.top + 20, (containerRef.current?.offsetHeight || 300) - 120),
+      })
 
       // WEBGL-004: Handle ROI drawing
       if (isDrawingROI) {
@@ -974,7 +993,7 @@ export function WebGLComparison() {
                 : 'default',
       }}
     >
-      {/* Video surfaces for texture sources - stable sources, never swapped by flipAB */}
+      {/* 非表示の動画では提示通知が途絶えても、デコード済みフレームで描画と計測を更新する。 */}
       {stableMediaA?.type === 'video' && (
         <VideoSurface
           ref={videoARef}
@@ -982,6 +1001,8 @@ export function WebGLComparison() {
           clip={activeClipA || firstClipA}
           className="hidden"
           dataTrack="a"
+          frameReadyMode="decoded"
+          onFrameReady={requestDraw}
         />
       )}
       {stableMediaB?.type === 'video' && (
@@ -991,6 +1012,8 @@ export function WebGLComparison() {
           clip={activeClipB || firstClipB}
           className="hidden"
           dataTrack="b"
+          frameReadyMode="decoded"
+          onFrameReady={requestDraw}
         />
       )}
 
@@ -1017,6 +1040,7 @@ export function WebGLComparison() {
       {/* WebGL Canvas */}
       <canvas
         ref={canvasRef}
+        data-testid="webgl-analysis"
         className="w-full h-full"
         style={{
           minWidth: '640px',
@@ -1185,8 +1209,8 @@ export function WebGLComparison() {
         <div
           className="surface-control-elevation ui-radius-md pointer-events-none absolute z-50 border border-border/40 bg-surface-alt/90 px-3 py-2 text-xs font-mono backdrop-blur-sm"
           style={{
-            left: Math.min(screenMousePos.x + 20, (containerRef.current?.offsetWidth || 400) - 180),
-            top: Math.min(screenMousePos.y + 20, (containerRef.current?.offsetHeight || 300) - 120),
+            left: screenMousePos.x,
+            top: screenMousePos.y,
           }}
         >
           <div className="mb-1 font-semibold text-foreground">Pixel Inspector</div>
@@ -1556,4 +1580,38 @@ export function WebGLComparison() {
       />
     </div>
   )
+}
+
+function updateInputTexture(
+  renderer: WebGLComparisonRenderer,
+  uploaded: Partial<Record<'A' | 'B', UploadedFrame>>,
+  side: 'A' | 'B',
+  source: VisualFrameElement | null,
+  playing: boolean,
+): void {
+  if (!source) return
+
+  let revision: string | undefined
+  if (source instanceof HTMLImageElement) {
+    if (!source.complete || !source.naturalWidth) return
+    revision = source.currentSrc
+  } else if (source instanceof HTMLVideoElement) {
+    if (source.seeking || source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
+    // 非表示の動画要素では、フレーム通知の頻度を再生中の更新判定に使わない。
+    if (!playing) {
+      revision = `${source.currentSrc}:${source.currentTime}`
+    }
+  } else {
+    if (!isVideoFrameReady(source)) return
+    const { frameMediaId, frameClipId, framePresentedGeneration, frameMediaTime } = source.dataset
+    if (frameMediaTime !== undefined) {
+      revision = `${frameMediaId}:${frameClipId}:${framePresentedGeneration}:${frameMediaTime}`
+    }
+  }
+
+  const previous = uploaded[side]
+  if (revision !== undefined && previous?.source === source && previous.revision === revision)
+    return
+  renderer.updateTexture(side, source)
+  uploaded[side] = revision === undefined ? undefined : { source, revision }
 }

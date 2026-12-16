@@ -50,6 +50,7 @@ interface SourceMetadata {
   frames: FrameTiming[]
   displayWidth: number
   displayHeight: number
+  orderedRead: boolean
   unsupportedReason?: string
 }
 
@@ -59,18 +60,32 @@ interface OpenVideoInput {
 }
 
 interface PairWorkspace {
-  key: string
-  inputA: Input
-  inputB: Input
-  sinkA: CanvasSink
-  sinkB: CanvasSink
-  lastTimestampA: number | null
-  lastTimestampB: number | null
-  lastCanvasA: HTMLCanvasElement | OffscreenCanvas | null
-  lastCanvasB: HTMLCanvasElement | OffscreenCanvas | null
+  clipA: TimelineClip
+  clipB: TimelineClip
+  a: FrameReader
+  b: FrameReader
+  orderedUntil: number
   width: number
   height: number
 }
+
+interface FrameReader {
+  input: Input
+  sink: CanvasSink
+  orderedRead: boolean
+  sequence?: ReturnType<CanvasSink['canvasesAtTimestamps']>
+  last?: { timing: FrameTiming; canvas: HTMLCanvasElement | OffscreenCanvas }
+}
+
+interface FrameRequest {
+  time: number
+  timing: FrameTiming
+}
+
+// 区間の切替や取消に備え、デコーダーに渡す時刻列を小分けにする。
+const ORDERED_BATCH_INTERVALS = 256
+// 先読みで保持するデコード画像の大きさは、今回の検証範囲である4Kまでに抑える。
+const MAX_ORDERED_DECODE_PIXELS = 4096 * 2160
 
 class UnsupportedMediaError extends Error {}
 class CancelledAnalysisError extends Error {}
@@ -145,16 +160,20 @@ async function readSourceMetadata(
 ): Promise<SourceMetadata> {
   const { input, track } = await openVideoInput(source)
   try {
-    const [displayWidth, displayHeight, trackEnd] = await Promise.all([
+    const [displayWidth, displayHeight, trackEnd, codedWidth, codedHeight] = await Promise.all([
       track.getDisplayWidth(),
       track.getDisplayHeight(),
       track.computeDuration(),
+      track.getCodedWidth(),
+      track.getCodedHeight(),
     ])
     const packetSink = new EncodedPacketSink(track)
     const packets: FrameTiming[] = []
+    let hasDeltaFrames = false
 
     for await (const packet of packetSink.packets(undefined, undefined, { metadataOnly: true })) {
       assertNotCancelled(jobId)
+      hasDeltaFrames ||= packet.type === 'delta'
       packets.push({ timestamp: packet.timestamp, duration: packet.duration })
     }
 
@@ -162,6 +181,7 @@ async function readSourceMetadata(
       frames: normalizeFrameTimings(packets, trackEnd),
       displayWidth,
       displayHeight,
+      orderedRead: hasDeltaFrames && codedWidth * codedHeight <= MAX_ORDERED_DECODE_PIXELS,
     }
   } finally {
     input.dispose()
@@ -180,6 +200,7 @@ async function scanSources(
         frames: [],
         displayWidth: 0,
         displayHeight: 0,
+        orderedRead: false,
         unsupportedReason: 'Image clips are not supported by video analysis',
       })
       continue
@@ -193,6 +214,7 @@ async function scanSources(
         frames: [],
         displayWidth: 0,
         displayHeight: 0,
+        orderedRead: false,
         unsupportedReason: error instanceof Error ? error.message : 'Video analysis is unavailable',
       })
     }
@@ -221,7 +243,8 @@ function getComparisonSize(
 }
 
 async function createPairWorkspace(
-  key: string,
+  clipA: TimelineClip,
+  clipB: TimelineClip,
   sourceA: TimelineDiffSource,
   sourceB: TimelineDiffSource,
   metadataA: SourceMetadata,
@@ -240,27 +263,11 @@ async function createPairWorkspace(
 
   try {
     return {
-      key,
-      inputA: openedA.input,
-      inputB: openedB.input,
-      sinkA: new CanvasSink(openedA.track, {
-        width: size.width,
-        height: size.height,
-        fit: 'contain',
-        alpha: sourceA.hasAlpha,
-        poolSize: 1,
-      }),
-      sinkB: new CanvasSink(openedB.track, {
-        width: size.width,
-        height: size.height,
-        fit: 'contain',
-        alpha: sourceB.hasAlpha,
-        poolSize: 1,
-      }),
-      lastTimestampA: null,
-      lastTimestampB: null,
-      lastCanvasA: null,
-      lastCanvasB: null,
+      clipA,
+      clipB,
+      a: createFrameReader(openedA, size, sourceA.hasAlpha, metadataA.orderedRead),
+      b: createFrameReader(openedB, size, sourceB.hasAlpha, metadataB.orderedRead),
+      orderedUntil: 0,
       width: size.width,
       height: size.height,
     }
@@ -271,6 +278,88 @@ async function createPairWorkspace(
   }
 }
 
+function createFrameReader(
+  { input, track }: OpenVideoInput,
+  size: { width: number; height: number },
+  hasAlpha: boolean,
+  orderedRead: boolean,
+): FrameReader {
+  return {
+    input,
+    sink: new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 }),
+    orderedRead,
+  }
+}
+
+function getFrameRequest(
+  clip: TimelineClip,
+  frames: readonly FrameTiming[],
+  sampleTime: number,
+): FrameRequest | null {
+  const time = calculateMediaTime(sampleTime, clip)
+  if (time === null) return null
+  const timing = findFrameAtMediaTime(frames, time)
+  return timing ? { time, timing } : null
+}
+
+async function openOrderedBatch(
+  workspace: PairWorkspace,
+  request: TimelineDiffRequest,
+  eventTimes: readonly number[],
+  start: number,
+  framesA: readonly FrameTiming[],
+  framesB: readonly FrameTiming[],
+): Promise<void> {
+  if (
+    !(workspace.a.orderedRead || workspace.b.orderedRead) ||
+    workspace.clipA.reverse ||
+    workspace.clipB.reverse ||
+    start < workspace.orderedUntil
+  )
+    return
+  await Promise.all([closeSequence(workspace.a), closeSequence(workspace.b)])
+  const timesA: number[] = []
+  const timesB: number[] = []
+  let lastA = workspace.a.last?.timing
+  let lastB = workspace.b.last?.timing
+  const limit = Math.min(start + ORDERED_BATCH_INTERVALS, eventTimes.length - 1)
+  let index = start
+
+  for (; index < limit; index++) {
+    const startTime = eventTimes[index]
+    const endTime = eventTimes[index + 1]
+    if (endTime - startTime <= 1e-7) continue
+    const sampleTime = startTime + (endTime - startTime) / 2
+    if (
+      findActiveClip(request.clipsA, sampleTime) !== workspace.clipA ||
+      findActiveClip(request.clipsB, sampleTime) !== workspace.clipB
+    )
+      break
+
+    const a = getFrameRequest(workspace.clipA, framesA, sampleTime)
+    const b = getFrameRequest(workspace.clipB, framesB, sampleTime)
+    if (!a || !b) break
+    if (a.timing !== lastA) timesA.push(a.time)
+    if (b.timing !== lastB) timesB.push(b.time)
+    lastA = a.timing
+    lastB = b.timing
+  }
+
+  workspace.orderedUntil = index
+  if (workspace.a.orderedRead && timesA.length > 1) {
+    workspace.a.sequence = workspace.a.sink.canvasesAtTimestamps(timesA)
+  }
+  if (workspace.b.orderedRead && timesB.length > 1) {
+    workspace.b.sequence = workspace.b.sink.canvasesAtTimestamps(timesB)
+  }
+}
+
+async function closeSequence(reader: FrameReader): Promise<void> {
+  const sequence = reader.sequence
+  reader.sequence = undefined
+  await sequence?.return()
+}
+
 function get2dContext(canvas: HTMLCanvasElement | OffscreenCanvas) {
   const context = canvas.getContext('2d', { willReadFrequently: true })
   if (!context || !('getImageData' in context)) {
@@ -279,40 +368,38 @@ function get2dContext(canvas: HTMLCanvasElement | OffscreenCanvas) {
   return context
 }
 
+function isOpaque(context: ReturnType<typeof get2dContext>): boolean {
+  // 現行の型定義は OffscreenCanvas の属性取得を宣言していない。
+  const actual = context as typeof context & {
+    getContextAttributes?: () => { alpha: boolean }
+  }
+  return actual.getContextAttributes?.()?.alpha === false
+}
+
 async function getFrameCanvas(
-  workspace: PairWorkspace,
-  side: 'a' | 'b',
-  expectedFrame: FrameTiming,
-  mediaTime: number,
+  reader: FrameReader,
+  { timing, time }: FrameRequest,
 ): Promise<HTMLCanvasElement | OffscreenCanvas> {
-  if (
-    side === 'a' &&
-    workspace.lastTimestampA === expectedFrame.timestamp &&
-    workspace.lastCanvasA
-  ) {
-    return workspace.lastCanvasA
-  }
-  if (
-    side === 'b' &&
-    workspace.lastTimestampB === expectedFrame.timestamp &&
-    workspace.lastCanvasB
-  ) {
-    return workspace.lastCanvasB
-  }
+  if (reader.last?.timing === timing) return reader.last.canvas
 
-  const sink = side === 'a' ? workspace.sinkA : workspace.sinkB
-  const result = await sink.getCanvas(mediaTime)
-  if (!result) throw new Error(`Frame at ${mediaTime.toFixed(6)} seconds could not be decoded`)
-
-  const canvas = result.canvas
-  if (side === 'a') {
-    workspace.lastTimestampA = expectedFrame.timestamp
-    workspace.lastCanvasA = canvas
-  } else {
-    workspace.lastTimestampB = expectedFrame.timestamp
-    workspace.lastCanvasB = canvas
+  let result
+  if (reader.sequence) {
+    try {
+      const next = await reader.sequence.next()
+      // WebCodecs のタイムスタンプはマイクロ秒単位に丸められる。
+      if (!next.done && next.value && Math.abs(next.value.timestamp - timing.timestamp) <= 1e-6) {
+        result = next.value
+      }
+    } catch {
+      // この時刻の単発取得で復旧できるか確認する。
+    }
+    if (!result) await closeSequence(reader)
   }
-  return canvas
+  result ??= await reader.sink.getCanvas(time)
+  if (!result) throw new Error(`Frame at ${time.toFixed(6)} seconds could not be decoded`)
+
+  reader.last = { timing, canvas: result.canvas }
+  return result.canvas
 }
 
 function compareCanvases(
@@ -321,14 +408,19 @@ function compareCanvases(
   canvasB: HTMLCanvasElement | OffscreenCanvas,
   colorThreshold: number,
 ): number {
-  const imageA = get2dContext(canvasA).getImageData(0, 0, workspace.width, workspace.height)
-  const imageB = get2dContext(canvasB).getImageData(0, 0, workspace.width, workspace.height)
+  const contextA = get2dContext(canvasA)
+  const contextB = get2dContext(canvasB)
+  const imageA = contextA.getImageData(0, 0, workspace.width, workspace.height)
+  const imageB = contextB.getImageData(0, 0, workspace.width, workspace.height)
+  // 入力の形式ではなく、読み出した画素を保持する描画面の属性で判定する。
+  const bothOpaque = isOpaque(contextA) && isOpaque(contextB)
   return calculatePixelDifferenceRate(
     imageA.data,
     imageB.data,
     workspace.width,
     workspace.height,
     colorThreshold,
+    bothOpaque,
   )
 }
 
@@ -362,6 +454,7 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
   let totalFrames = 0
   let batch: TimelineDiffFrameScore[] = []
   let lastProgressAt = Date.now()
+  let outcome: Extract<WorkerResponse, { type: 'finished' }>
 
   const flushProgress = () => {
     if (batch.length === 0) return
@@ -376,10 +469,13 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
     lastProgressAt = Date.now()
   }
 
-  const disposeWorkspace = () => {
-    workspace?.inputA.dispose()
-    workspace?.inputB.dispose()
+  const disposeWorkspace = async () => {
+    if (!workspace) return
+    const { a, b } = workspace
     workspace = null
+    a.input.dispose()
+    b.input.dispose()
+    await Promise.allSettled([closeSequence(a), closeSequence(b)])
   }
 
   try {
@@ -427,7 +523,7 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
               ? 'No A clip is active'
               : 'No B clip is active'
         score = makeScore(startTime, endTime, clipA, clipB, 'missing', reason)
-        disposeWorkspace()
+        await disposeWorkspace()
       } else if (!sourceA || !sourceB || !metadataA || !metadataB) {
         score = makeScore(
           startTime,
@@ -437,7 +533,7 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
           'missing',
           'Media source is unavailable',
         )
-        disposeWorkspace()
+        await disposeWorkspace()
       } else if (sourceA.type !== 'video' || sourceB.type !== 'video') {
         score = makeScore(
           startTime,
@@ -447,7 +543,7 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
           'unsupported',
           'Both active clips must be videos',
         )
-        disposeWorkspace()
+        await disposeWorkspace()
       } else if (metadataA.unsupportedReason || metadataB.unsupportedReason) {
         score = makeScore(
           startTime,
@@ -457,16 +553,12 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
           'unsupported',
           metadataA.unsupportedReason ?? metadataB.unsupportedReason,
         )
-        disposeWorkspace()
+        await disposeWorkspace()
       } else {
-        const mediaTimeA = calculateMediaTime(sampleTime, clipA)
-        const mediaTimeB = calculateMediaTime(sampleTime, clipB)
-        const frameA =
-          mediaTimeA === null ? null : findFrameAtMediaTime(metadataA.frames, mediaTimeA)
-        const frameB =
-          mediaTimeB === null ? null : findFrameAtMediaTime(metadataB.frames, mediaTimeB)
+        const frameA = getFrameRequest(clipA, metadataA.frames, sampleTime)
+        const frameB = getFrameRequest(clipB, metadataB.frames, sampleTime)
 
-        if (!frameA || !frameB || mediaTimeA === null || mediaTimeB === null) {
+        if (!frameA || !frameB) {
           const reason =
             !frameA && !frameB
               ? 'Neither video has a displayed frame'
@@ -474,21 +566,14 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
                 ? 'A has no displayed frame'
                 : 'B has no displayed frame'
           score = makeScore(startTime, endTime, clipA, clipB, 'missing', reason)
-          disposeWorkspace()
+          await disposeWorkspace()
         } else {
-          const pairKey = [
-            clipA.mediaId,
-            clipB.mediaId,
-            request.resolution,
-            request.sources.find((source) => source.id === clipA.mediaId)?.hasAlpha ?? false,
-            request.sources.find((source) => source.id === clipB.mediaId)?.hasAlpha ?? false,
-          ].join(':')
-
           try {
-            if (!workspace || workspace.key !== pairKey) {
-              disposeWorkspace()
+            if (!workspace || workspace.clipA !== clipA || workspace.clipB !== clipB) {
+              await disposeWorkspace()
               workspace = await createPairWorkspace(
-                pairKey,
+                clipA,
+                clipB,
                 sourceA,
                 sourceB,
                 metadataA,
@@ -498,15 +583,26 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
             }
 
             assertNotCancelled(jobId)
-            const [canvasA, canvasB] = await Promise.all([
-              getFrameCanvas(workspace, 'a', frameA, mediaTimeA),
-              getFrameCanvas(workspace, 'b', frameB, mediaTimeB),
+            await openOrderedBatch(
+              workspace,
+              request,
+              eventTimes,
+              index,
+              metadataA.frames,
+              metadataB.frames,
+            )
+            // poolSize が1のため、両側を読み終えるまで反復を進めない。
+            const [resultA, resultB] = await Promise.allSettled([
+              getFrameCanvas(workspace.a, frameA),
+              getFrameCanvas(workspace.b, frameB),
             ])
             assertNotCancelled(jobId)
+            if (resultA.status === 'rejected') throw resultA.reason
+            if (resultB.status === 'rejected') throw resultB.reason
             const differenceRate = compareCanvases(
               workspace,
-              canvasA,
-              canvasB,
+              resultA.value,
+              resultB.value,
               request.colorThreshold,
             )
             score = makeScore(
@@ -528,7 +624,7 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
               error instanceof UnsupportedMediaError ? 'unsupported' : 'error',
               error instanceof Error ? error.message : 'Frame comparison failed',
             )
-            disposeWorkspace()
+            await disposeWorkspace()
           }
         }
       }
@@ -539,34 +635,34 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
       if (index % 16 === 15) await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
 
-    flushProgress()
-    post({
+    outcome = {
       type: 'finished',
       jobId,
       status: 'complete',
       message: `Compared ${completedFrames} timeline intervals. Unavailable intervals remain marked in the lane.`,
-    })
+    }
   } catch (error) {
-    flushProgress()
     if (error instanceof CancelledAnalysisError || isCancelled(jobId)) {
-      post({
+      outcome = {
         type: 'finished',
         jobId,
         status: 'partial',
         message: 'Analysis cancelled. Results cover the inspected portion only.',
-      })
+      }
     } else {
       const unsupported = error instanceof UnsupportedMediaError
-      post({
+      outcome = {
         type: 'finished',
         jobId,
         status: unsupported ? 'unsupported' : 'error',
         message: error instanceof Error ? error.message : 'Timeline difference analysis failed',
-      })
+      }
     }
   } finally {
-    disposeWorkspace()
+    await disposeWorkspace()
     cancelledJobs.delete(jobId)
-    self.close()
   }
+  flushProgress()
+  post(outcome)
+  self.close()
 }
