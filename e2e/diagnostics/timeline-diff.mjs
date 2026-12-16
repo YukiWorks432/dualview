@@ -34,7 +34,7 @@ try {
   await page.goto(new URL('benchmark.html', server.resolvedUrls.local[0]).href)
   await page.locator('input').setInputFiles([resolve(fileA), resolve(fileB)])
   const result = await page.evaluate(
-    async ({ duration, offsets, resolution }) => {
+    async ({ duration, offsets, resolution, parallel }) => {
       const files = [...document.querySelector('input').files]
       const sources = files.map((file, index) => ({
         file,
@@ -53,7 +53,15 @@ try {
         speed: 1,
         reverse: false,
       }))
-      const input = { duration, clipsA: [a], clipsB: [b], sources, colorThreshold: 0.1, resolution }
+      const input = {
+        parallel,
+        duration,
+        clipsA: [a],
+        clipsB: [b],
+        sources,
+        colorThreshold: 0.1,
+        resolution,
+      }
       const moduleUrl = new URL('/src/lib/media/timelineDiff.worker.ts', location.href)
       const instrumented = new Blob(
         [
@@ -70,8 +78,22 @@ try {
       count(VideoDecoder.prototype, 'decode')
       count(OffscreenCanvasRenderingContext2D.prototype, 'getImageData')
       const post = self.postMessage.bind(self)
-      self.postMessage = message => post({ ...message, counts })
-      await import('${moduleUrl.href}')
+      let tail
+      self.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args)
+          this.addEventListener('message', ({ data }) => {
+            if (data.counts) tail = data.counts
+          })
+        }
+      }
+      self.postMessage = message => post({ ...message, counts: {
+        workers: tail ? 2 : 1,
+        configure: counts.configure + (tail?.configure ?? 0),
+        decode: counts.decode + (tail?.decode ?? 0),
+        getImageData: counts.getImageData + (tail?.getImageData ?? 0),
+      } })
+      import '${moduleUrl.href}'
       post({ type: 'ready' })
     `,
         ],
@@ -96,7 +118,7 @@ try {
         }
       })
     },
-    { duration, offsets, resolution },
+    { duration, offsets, resolution, parallel: process.env.VITE_PARALLEL_TIMELINE_DIFF === '1' },
   )
   const { frames, ...counts } = result
   const statuses = {}

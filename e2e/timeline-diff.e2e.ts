@@ -412,6 +412,8 @@ test('keeps the single changed source frame at its trimmed and retimed timeline 
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()
   await uploadToTrack(page, 'Media A', 'duration-75s-a.webm')
   await uploadToTrack(page, 'Media B', 'duration-75s-b.webm')
+  // ファイル選択後、両方のクリップを配置し終えてからトリムと速度を変更する。
+  await expect(page.locator('[data-clip]')).toHaveCount(2)
   await page.evaluate(async () => {
     const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
     useTimelineStore.setState(({ tracks }) => ({

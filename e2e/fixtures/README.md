@@ -14,6 +14,7 @@
 | `pattern-quality-high.webm` / `pattern-quality-low.webm` | 128×72、8 fpsの`testsrc2`                                         | 細部のある合成映像の圧縮差                                              |
 | `long-quality-high.webm` / `long-quality-low.webm`       | 1280×720、24 fps、4秒の`testsrc2`。96フレーム区間                 | 長辺640画素への縮小、全解像度、解析中止、拡大・スクロール後の差分レーン |
 | `duration-75s-a.webm` / `duration-75s-b.webm`            | 128×72、24 fps、75秒、1,800フレーム。Bだけ30秒位置に白い1フレーム | 長い区間と低倍率表示でも単一フレームの強調が残ること                    |
+| `split-a.mp4` / `split-b.mp4`                            | 64×64、10 fps、10秒のH.264。Bの4.9〜5.2秒だけ白い3フレーム        | 5秒で分割したときの順序、欠落・重複、子Workerの起動失敗からの復帰       |
 | `playback-colors.webm` / `playback-colors.mov`           | 64×64、10 fps、4秒。2秒より前は赤、以降は青                       | シーク、クリップ境界、再読み込み後の実デコード画素と音声開始時刻        |
 
 `playback-colors.webm`には48 kHz・440 HzのモノラルOpus音声を含む。
@@ -55,6 +56,19 @@ ffmpeg -f lavfi -i "color=c=black:s=128x72:r=24:d=75" -vf "drawbox=x=0:y=0:w=iw:
 ```text
 ffmpeg -f lavfi -i "color=c=red:s=64x64:r=10:d=4" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=4" -vf "drawbox=x=0:y=0:w=iw:h=ih:color=blue:t=fill:enable='gte(t,2)'" -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -crf 4 -b:v 0 -c:a libopus playback-colors.webm
 ffmpeg -f lavfi -i "color=c=red:s=64x64:r=10:d=4" -vf "drawbox=x=0:y=0:w=iw:h=ih:color=blue:t=fill:enable='gte(t,2)'" -an -c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le playback-colors.mov
+```
+
+### 並列解析の境界
+
+```bash
+for side in a b; do
+  filter=null
+  if [ "$side" = b ]; then
+    filter="drawbox=color=white:t=fill:enable='between(n,49,51)'"
+  fi
+  ffmpeg -f lavfi -i 'color=black:s=64x64:r=10:d=10' -vf "$filter" -an \
+    -c:v libx264 -pix_fmt yuv420p -g 50 -sc_threshold 0 -bf 3 -threads 1 "split-$side.mp4"
+done
 ```
 
 ### 動画内音声の解析と取り消し
@@ -105,6 +119,9 @@ remaining visible at low zoom while many later unchanged intervals share its lan
 seconds, blue afterwards. WebM contains 440 Hz mono Opus audio at 48 kHz; the ProRes HQ MOV is silent.
 The final command pair creates them. Tests inspect decoded pixels and audio-source timing through
 seeks, clip boundaries, and reloads. Other tiny fixtures are generated black, white, or single-change clips.
+
+`split-a.mp4` and `split-b.mp4` are 64×64 H.264 clips at 10 fps. The three white frames in B span
+the 5-second keyframe. The test checks ordering and recovery when the nested worker fails.
 
 `audio-stereo.mov` is a generated four-second 16×16 ProRes video with 48 kHz, 997 Hz,
 amplitude-0.5 antiphase stereo PCM. It checks extraction, sample peak, phase, playback timing,
