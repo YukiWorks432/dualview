@@ -7,6 +7,7 @@ declare global {
       injected: { mediaId: string; oldMediaTime: number; newMediaTime: number }[]
     }
     __comparisonCounters: {
+      blend: { callbacks: number; pending: Set<number>; peak: number }
       heatmap: { callbacks: number; pending: Set<number>; peak: number }
       split: { callbacks: number; pending: Set<number>; peak: number }
       canvases: HTMLCanvasElement[]
@@ -20,6 +21,7 @@ declare global {
 async function measure(page: Page) {
   await page.addInitScript(() => {
     const state = {
+      blend: { callbacks: 0, pending: new Set<number>(), peak: 0 },
       heatmap: { callbacks: 0, pending: new Set<number>(), peak: 0 },
       split: { callbacks: 0, pending: new Set<number>(), peak: 0 },
       canvases: [] as HTMLCanvasElement[],
@@ -44,7 +46,9 @@ async function measure(page: Page) {
         ? state.heatmap
         : stack.includes('WebGLSplitView')
           ? state.split
-          : null
+          : stack.includes('BlendModes')
+            ? state.blend
+            : null
       let id = 0
       id = request((time) => {
         if (group) {
@@ -60,6 +64,7 @@ async function measure(page: Page) {
       return id
     }
     window.cancelAnimationFrame = (id) => {
+      state.blend.pending.delete(id)
       state.heatmap.pending.delete(id)
       state.split.pending.delete(id)
       cancel(id)
@@ -110,6 +115,7 @@ async function counters(page: Page) {
   return page.evaluate(() => {
     const s = window.__comparisonCounters
     return {
+      blend: { callbacks: s.blend.callbacks, pending: s.blend.pending.size, peak: s.blend.peak },
       heatmap: {
         callbacks: s.heatmap.callbacks,
         pending: s.heatmap.pending.size,
@@ -263,6 +269,62 @@ async function splitView(page: Page) {
   await page.getByTitle('Split View: A | Analysis | B (WEBGL-011)').click()
   return page.getByTestId('webgl-split-view')
 }
+
+test('Blendはリサイズと合成方法の変更後も描画予約を一つに保ち、停止と画面離脱で解除する', async ({
+  page,
+}) => {
+  await measure(page)
+  await start(page)
+  await prepareVideos(page, false)
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    usePlaybackStore.getState().setSpeed(0.25)
+    useProjectStore.getState().setComparisonMode('blend')
+  })
+  const canvas = page.getByTestId('blend-preview')
+  const togglePlayback = () =>
+    page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      usePlaybackStore.getState().togglePlay()
+    })
+  await expectPixel(canvas, [0, 0, 0, 255], 0)
+  await togglePlayback()
+  await expect.poll(async () => (await counters(page)).blend.callbacks).toBeGreaterThan(0)
+  for (const width of [850, 920, 880, 900]) await page.setViewportSize({ width, height: 650 })
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    useProjectStore.getState().setBlendMode('screen')
+  })
+  await expectPixel(canvas, [255, 0, 0, 255])
+  await togglePlayback()
+  await expect.poll(async () => (await counters(page)).blend.pending).toBe(0)
+  const paused = (await counters(page)).blend
+  expect(paused.peak).toBe(1)
+  await page.setViewportSize({ width: 960, height: 650 })
+  await expect
+    .poll(() =>
+      canvas.evaluate(
+        (element: HTMLCanvasElement) =>
+          element.width === element.parentElement?.clientWidth &&
+          element.height === element.parentElement?.clientHeight,
+      ),
+    )
+    .toBe(true)
+  await expectPixel(canvas, [255, 0, 0, 255])
+  await seek(page, 2.5)
+  await expectPixel(canvas, [0, 0, 255, 255])
+  expect((await counters(page)).blend).toEqual(paused)
+
+  await togglePlayback()
+  await expect
+    .poll(async () => (await counters(page)).blend.callbacks)
+    .toBeGreaterThan(paused.callbacks)
+  await page.keyboard.press('Digit1')
+  await expect(canvas).toHaveCount(0)
+  await expect.poll(async () => (await counters(page)).blend.pending).toBe(0)
+  expect((await counters(page)).blend.peak).toBe(1)
+})
 
 test('Heatmapはサイズ・設定変更後も描画予約を一つに保ち、停止と画面離脱で資源を解放する', async ({
   page,
