@@ -38,8 +38,6 @@ export function TimelineDiffControls() {
   const tracks = useTimelineStore((state) => state.tracks)
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
-  const parallel = useTimelineDiffStore((state) => state.parallel)
-  const setParallel = useTimelineDiffStore((state) => state.setParallel)
   const canResume = useTimelineDiffStore((state) => state.canResume)
   const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
@@ -107,19 +105,6 @@ export function TimelineDiffControls() {
           <Play className="h-3 w-3" /> Analyze
         </button>
       )}
-      <label
-        className="flex items-center gap-1 text-text-muted"
-        title="Try two workers for compatible H.264 videos at 640 px. Uses more memory. Applies to the next analysis."
-      >
-        <input
-          type="checkbox"
-          className="accent-accent"
-          checked={parallel}
-          disabled={isRunning || resolution !== 'standard'}
-          onChange={(event) => setParallel(event.target.checked)}
-        />
-        Parallel
-      </label>
       <label
         className="flex items-center gap-1 text-text-muted"
         title="Pixelmatch color threshold from 0 to 1"

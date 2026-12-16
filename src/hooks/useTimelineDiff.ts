@@ -82,7 +82,7 @@ function buildSnapshot(): TimelineDiffSnapshot {
   return {
     fingerprint,
     input: {
-      parallel: analysis.parallel,
+      parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
       separateScale: true,
       duration: timeline.duration,
       clipsA,

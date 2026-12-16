@@ -91,16 +91,16 @@ A dedicated Worker maps encoded frame timestamps through clip trims, playback sp
 playback, then decodes and compares them with Mediabunny. This includes ProRes and does not seek or pause
 the shared preview. Image clips are not supported by this video-frame analysis.
 
-For longer videos, select `Parallel` before adding the second clip to process two sections at once.
-This works at standard resolution with one unedited H.264 video per track, matching frame times,
-and a duration of at least 10 seconds. It uses more memory. If the device or keyframes are unsuitable,
-analysis proceeds sequentially. Results for the second section appear after the first finishes,
+At standard resolution, DualView automatically compares two sections in parallel when each track
+has one unedited H.264 video with matching frame times and a duration of at least 10 seconds.
+Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
+proceeds sequentially. Results for the second section appear after the first finishes,
 so progress can jump.
 
 `Cancel` keeps the continuous results from the start. With one unedited H.264 video per track
 and matching frame times at standard resolution, `Resume` appears when those results can be reused.
 Choose `Resume` to continue at the first unprocessed interval or `Analyze` to start over.
-You can change the area threshold or `Parallel` before resuming. Reloading the page clears the results.
+You can change the area threshold before resuming. Reloading the page clears the results.
 
 | Setting                       | Meaning                                                                      |
 | ----------------------------- | ---------------------------------------------------------------------------- |

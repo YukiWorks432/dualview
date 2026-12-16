@@ -540,12 +540,29 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
   )
   test.skip(!avc, 'This Chromium build does not support H.264 decoding.')
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()
-  const parallel = page.getByRole('checkbox', { name: 'Parallel' })
-  await parallel.check()
+  // 初回の自動解析で、実際に採用した後半の件数を観測する。
+  await page.evaluate(() => {
+    window.Worker = class extends Worker {
+      constructor(...args: ConstructorParameters<typeof Worker>) {
+        super(...args)
+        if (!String(args[0]).includes('timelineDiff.worker')) return
+        this.addEventListener('message', ({ data }) => {
+          if (data.type === 'finished') Reflect.set(window, '__timelineResult', data)
+        })
+      }
+    }
+  })
   await uploadToTrack(page, 'Media A', 'split-early-a.mp4')
   await uploadToTrack(page, 'Media B', 'split-b.mp4')
   const complete = page.getByText('Complete', { exact: true }).first()
   await expect(complete).toBeVisible({ timeout: 30000 })
+  const result = await page.evaluate(() => Reflect.get(window, '__timelineResult'))
+  if (process.env.VITE_PARALLEL_TIMELINE_DIFF === '0') {
+    expect(result.tailFrames).toBe(0)
+  } else {
+    expect(result.splitIndex).toBe(50)
+    expect(result.tailFrames).toBe(result.fallback?.reason === 'device' ? 0 : 50)
+  }
   // 短い動画の完走とクリックの競合を避け、実測した先頭50件だけを確定した状態にする。
   const seed = () =>
     page.evaluate(async () => {
@@ -564,7 +581,6 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
   expect(expected.segments[0].endTime).toBeCloseTo(5.2)
   const resume = page.getByRole('button', { name: 'Resume', exact: true })
   await expect(resume).toBeVisible()
-  await parallel.uncheck()
   await page.getByRole('slider', { name: 'Highlight area threshold' }).press('ArrowRight')
   await resume.click()
   await expect(complete).toBeVisible()

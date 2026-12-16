@@ -49,8 +49,9 @@ node e2e/diagnostics/timeline-diff.mjs /path/to/avc-a.mp4 /path/to/avc-b.mp4 1.5
 
 ## 標準解析の並列化を試す
 
-タイムラインの `Parallel` で次の解析から並列処理を試せる。選択はページ内だけで保持する。
-既定は単一Worker。`VITE_PARALLEL_TIMELINE_DIFF=1 pnpm dev` で開発版、`VITE_PARALLEL_TIMELINE_DIFF=1 pnpm build` で製品版の初期状態をオンにできる。並列時はA/B各2組のデコーダーと描画面が必要になる。
+標準解析では、条件に合う場合に自動で2区間を並列処理する。並列時はA/B各2組のデコーダーと描画面が必要になる。
+単一Workerでの動作を確認する場合は、開発版では `VITE_PARALLEL_TIMELINE_DIFF=0 pnpm dev`、製品版では `VITE_PARALLEL_TIMELINE_DIFF=0 pnpm build` を使う。
+診断スクリプトはビルド時の指定と独立しているため、実行時に同じ環境変数を指定する。
 
 - 対象は各トラックに先頭から等速・順方向で置いた未編集の不透明H.264動画1本ずつ。10秒以上でフレーム時刻がそろい、両方で順次取得を使える標準解析に限る。ブラウザーが報告する論理プロセッサ数が4未満、または報告された端末メモリーが4 GiB以下のときは単一Workerを使う。
 - 中央の3分の1にある共通キーフレームのうち、中央に最も近い位置を優先する。共通の候補がなければ、片側のキーフレームから最大1秒さかのぼってもう一方のデコードを始められる位置を選ぶ。両方のキーパケットを検証できたら後半を別のWorkerで処理する。先行デコードした分は結果に含めない。親は先頭の結果を通知してから後半を起動する。後半は評価値だけを返し、前半が完了するとまとめて表示する。このため進捗表示が途中で大きく進む場合がある。
@@ -58,11 +59,11 @@ node e2e/diagnostics/timeline-diff.mjs /path/to/avc-a.mp4 /path/to/avc-b.mp4 1.5
 - 同じページで中止した未編集のH.264動画各1本は、標準解析で両側のフレーム時刻がそろい、先頭から連続して比較できた場合に `Resume` で再開できる。再開には10秒以上の長さも並列処理も不要。ファイル、クリップ、プロジェクト、画素しきい値、解像度、総区間数、全確定区間の境界を確認する。面積しきい値の変更は再集計する。分割点以降からの再開は単一Workerで処理する。
 
 ```bash
+VITE_PARALLEL_TIMELINE_DIFF=0 node e2e/diagnostics/timeline-diff.mjs /path/to/avc-a.mp4 /path/to/avc-b.mp4 300
 node e2e/diagnostics/timeline-diff.mjs /path/to/avc-a.mp4 /path/to/avc-b.mp4 300
-VITE_PARALLEL_TIMELINE_DIFF=1 node e2e/diagnostics/timeline-diff.mjs /path/to/avc-a.mp4 /path/to/avc-b.mp4 300
 ```
 
-製品版の縮小方法だけを切り替えて比較する場合は、同じビルドで次の2条件を交互に試す。並列処理を併用する場合は両方に `VITE_PARALLEL_TIMELINE_DIFF=1` を付ける。
+製品版の縮小方法だけを切り替えて比較する場合は、同じビルドで次の2条件を交互に試す。単一Workerで比較する場合は両方に `VITE_PARALLEL_TIMELINE_DIFF=0` を付ける。
 
 ```bash
 pnpm build

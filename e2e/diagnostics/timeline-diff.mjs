@@ -156,7 +156,7 @@ try {
       duration,
       offsets,
       resolution,
-      parallel: process.env.VITE_PARALLEL_TIMELINE_DIFF === '1',
+      parallel: process.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
       separateScale: process.env.SEPARATE_SCALE !== '0',
     },
   )

@@ -19,7 +19,6 @@ export type TimelineDiffAnalysisStatus =
   | 'error'
 
 interface TimelineDiffStore {
-  parallel: boolean
   canResume: boolean
   colorThreshold: number
   areaThreshold: number
@@ -34,7 +33,6 @@ interface TimelineDiffStore {
   frames: TimelineDiffFrameScore[]
   segments: TimelineDiffSegment[]
 
-  setParallel: (parallel: boolean) => void
   setColorThreshold: (threshold: number) => void
   setAreaThreshold: (threshold: number) => void
   setResolution: (resolution: TimelineDiffResolution) => void
@@ -85,7 +83,6 @@ function markSettingsStale(
 }
 
 export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
-  parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF === '1',
   canResume: false,
   colorThreshold: 0.1,
   areaThreshold: 0.02,
@@ -100,7 +97,6 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
   frames: [],
   segments: [],
 
-  setParallel: (parallel) => set({ parallel }),
   setColorThreshold: (threshold) =>
     set((state) => {
       const colorThreshold = clampThreshold(threshold)
