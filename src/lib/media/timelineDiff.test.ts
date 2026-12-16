@@ -107,6 +107,14 @@ describe('timeline difference frame mapping', () => {
 })
 
 describe('pixel difference rate', () => {
+  it('counts one changed opaque pixel out of four without a mask', () => {
+    const black = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255])
+    const changed = black.slice()
+    changed.set([255, 255, 255, 255], 8)
+    expect(calculatePixelDifferenceRate(black, changed, 2, 2, 0.1, true)).toBe(0.25)
+    expect(calculatePixelDifferenceRate(black, black, 2, 2, 0.1, true)).toBe(0)
+  })
+
   it('returns the fraction of pixels that exceed the color threshold', () => {
     const blackAndWhite = new Uint8ClampedArray([0, 0, 0, 255, 255, 255, 255, 255])
     const changed = new Uint8ClampedArray([255, 255, 255, 255, 255, 255, 255, 255])

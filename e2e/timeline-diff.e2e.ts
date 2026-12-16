@@ -405,6 +405,41 @@ test('preserves a one-frame highlight after analyzing a long low-zoom sequence',
     .toBeGreaterThan(0)
 })
 
+test('keeps the single changed source frame at its trimmed and retimed timeline position', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'duration-75s-a.webm')
+  await uploadToTrack(page, 'Media B', 'duration-75s-b.webm')
+  await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    useTimelineStore.setState(({ tracks }) => ({
+      duration: 2,
+      tracks: tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) =>
+          track.type === 'b'
+            ? { ...clip, inPoint: 29, outPoint: 33, endTime: 2, speed: 2 }
+            : { ...clip, outPoint: 2, endTime: 2 },
+        ),
+      })),
+    }))
+  })
+  const analyze = page.getByRole('button', { name: 'Analyze', exact: true })
+  await analyze.click()
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+  const segments = await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    return useTimelineDiffStore.getState().segments
+  })
+  expect(segments).toHaveLength(1)
+  // Bの30秒の白フレームは、29秒から2倍速で使うと0.5秒に来る。
+  expect(segments[0].startTime).toBeCloseTo(0.5, 4)
+  expect(segments[0].endTime).toBeCloseTo(0.5 + 1 / 48, 3)
+  expect(segments[0].maxDifferenceRate).toBe(1)
+})
+
 test('measures both resolutions on long high-resolution video and preserves lane interactions', async ({
   page,
 }) => {

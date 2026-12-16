@@ -70,6 +70,8 @@ the data.
 
 ### Filmstrips
 
+Thumbnail extraction runs for one source at a time.
+
 The timeline samples at one-second intervals, up to 60 thumbnails. Extraction continues through clip
 moves, trims, and view toggles. Matching media/settings reuse extracted frames; failed extraction falls
 back to ordinary thumbnails. Removing or replacing media discards pending extraction and cached results.
@@ -81,8 +83,9 @@ browser support, independently of the ProRes decoder used for the comparison pre
 
 ### Timeline analysis
 
-Place A/B videos, then run `Analyze` in the timeline. Click the resulting difference lane to seek, or
-use its previous/next controls to visit highlighted intervals. Adjust thresholds and resolution as needed.
+The first analysis starts automatically once both tracks have supported videos. Use `Analyze` in the
+timeline to run it again. Click the difference lane to seek, or use its previous/next controls to visit
+highlighted intervals. Adjust thresholds and resolution as needed.
 
 A dedicated Worker maps encoded frame timestamps through clip trims, playback speed, and reverse
 playback, then decodes and compares them with Mediabunny. This includes ProRes and does not seek or pause

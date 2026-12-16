@@ -75,6 +75,24 @@ function finish(video: TestVideo) {
 }
 
 describe('shared filmstrip lifetimes', () => {
+  it('gives the next source its own extraction time and skips a cancelled waiting source', async () => {
+    const first = extractFilmstrip('a', 'blob:a', 1)
+    const removed = extractFilmstrip('b', 'blob:b', 1)
+    const next = extractFilmstrip('c', 'blob:c', 1)
+    clearFilmstripCache('b')
+    expect(await removed).toBeNull()
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(videos.map((video) => video.src)).toEqual(['blob:a'])
+
+    finish(videos[0])
+    expect((await first)?.frames).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(videos.map((video) => video.src)).toEqual(['', 'blob:c'])
+    finish(videos[1])
+    expect((await next)?.frames).toHaveLength(1)
+    expect(getCachedFilmstrip('b')).toBeNull()
+  })
+
   it('joins pending work and reuses identical completed media and settings', async () => {
     const source = file()
     const first = extractFilmstrip('a', 'blob:a', 1, { maxFrames: 60 }, source)

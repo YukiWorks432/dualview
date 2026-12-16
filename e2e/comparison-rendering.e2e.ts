@@ -165,9 +165,13 @@ async function pixel(source: Locator) {
   return source.evaluate((element: HTMLCanvasElement | HTMLVideoElement | HTMLImageElement) => {
     if (element instanceof HTMLVideoElement && (element.seeking || element.readyState < 2))
       return null
-    if (element instanceof HTMLCanvasElement && element.dataset.frameReady !== 'true') return null
-    if (element instanceof HTMLCanvasElement && element.dataset.testid === 'split-analysis') {
-      const gl = element.getContext('webgl')!
+    if (
+      element instanceof HTMLCanvasElement &&
+      (element.dataset.testid === 'webgl-analysis' ||
+        (element.dataset.testid === 'split-analysis' && element.dataset.frameReady === 'true'))
+    ) {
+      const gl = element.getContext('webgl')
+      if (!gl) return null
       const value = new Uint8Array(4)
       gl.readPixels(
         Math.floor(element.width / 2),
@@ -180,6 +184,7 @@ async function pixel(source: Locator) {
       )
       return Array.from(value)
     }
+    if (element instanceof HTMLCanvasElement && element.dataset.frameReady !== 'true') return null
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 8
     const ctx = canvas.getContext('2d')!
@@ -389,6 +394,56 @@ test('Split Viewは通常動画の左右と解析に同じ停止フレームを�
   await seek(page, 0.5)
   await expectPixel(split.locator('video[data-track="a"]'), [255, 0, 0, 255])
   await expectPixel(split.getByTestId('split-analysis'), [0, 0, 0, 255])
+})
+
+test('Differenceは停止した映像を再転送せず、次の停止位置で実画素を更新する', async ({ page }) => {
+  await page.addInitScript(() => {
+    let uploads = 0
+    Object.defineProperty(window, '__videoTextureUploads', { get: () => uploads })
+    const upload = WebGLRenderingContext.prototype.texImage2D
+    WebGLRenderingContext.prototype.texImage2D = function (
+      this: WebGLRenderingContext,
+      ...args: unknown[]
+    ) {
+      if (args.at(-1) instanceof HTMLVideoElement) uploads++
+      return Reflect.apply(upload, this, args)
+    }
+  })
+  await start(page)
+  await prepareVideos(page, false)
+  await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    useTimelineStore.setState(({ tracks }) => ({
+      tracks: tracks.map((track) =>
+        track.type === 'b'
+          ? { ...track, clips: track.clips.map((clip) => ({ ...clip, inPoint: 1, endTime: 3 })) }
+          : track,
+      ),
+    }))
+    useProjectStore.getState().setWebGLComparisonSettings({
+      mode: 'diff-absolute',
+      amplification: 1,
+      threshold: 0,
+      opacity: 1,
+    })
+  })
+  await page.keyboard.press('Digit3')
+  const analysis = page.getByTestId('webgl-analysis')
+  await seek(page, 1.5)
+  // Aは赤。同じ素材のBは1秒先を表示するため青。
+  await expectPixel(analysis, [255, 0, 255, 255])
+  const count = () =>
+    page.evaluate(
+      () => (window as unknown as { __videoTextureUploads: number }).__videoTextureUploads,
+    )
+  const settled = await count()
+  expect(settled).toBeGreaterThan(0)
+  await page.waitForTimeout(350)
+  expect(await count()).toBe(settled)
+  await seek(page, 2.5)
+  await expectPixel(analysis, [0, 0, 0, 255])
+  expect(await count()).toBeGreaterThan(settled)
 })
 
 test('再表示後に旧PTS通知が一度届いても、新しい通知なしで現在の停止画素へ復旧する', async ({
