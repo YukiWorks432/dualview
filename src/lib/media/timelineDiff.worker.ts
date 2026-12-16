@@ -1,6 +1,6 @@
 import { ALL_FORMATS, BlobSource, CanvasSink, EncodedPacketSink, Input } from 'mediabunny'
 
-import type { MediaType, TimelineClip } from '../../types'
+import type { TimelineClip } from '../../types'
 import { ensureProResDecoder } from './prores'
 import { calculateMediaTime, findActiveClip } from './timeline'
 import {
@@ -15,49 +15,20 @@ import {
   hasDistinctTimestamps,
   type FrameRequest,
 } from './timelineDiffFrameReader'
-
-interface TimelineDiffSource {
-  id: string
-  type: MediaType
-  file: File
-  hasAlpha: boolean
-}
-
-interface TimelineDiffRequest {
-  duration: number
-  clipsA: TimelineClip[]
-  clipsB: TimelineClip[]
-  sources: TimelineDiffSource[]
-  colorThreshold: number
-  resolution: 'standard' | 'detailed'
-}
+import {
+  findTimelineDiffSplit,
+  startTimelineDiffTail,
+  type SourceMetadata,
+  type TailRequest,
+  type TimelineDiffRequest,
+  type TimelineDiffSource,
+  type TimelineDiffWorkerResponse,
+} from './timelineDiffParallel'
 
 type WorkerRequest =
   | { type: 'analyze'; jobId: string; input: TimelineDiffRequest }
+  | TailRequest
   | { type: 'cancel'; jobId: string }
-
-type WorkerResponse =
-  | {
-      type: 'progress'
-      jobId: string
-      completedFrames: number
-      totalFrames: number
-      frames: TimelineDiffFrameScore[]
-    }
-  | {
-      type: 'finished'
-      jobId: string
-      status: 'complete' | 'partial' | 'unsupported' | 'error'
-      message?: string
-    }
-
-interface SourceMetadata {
-  frames: FrameTiming[]
-  displayWidth: number
-  displayHeight: number
-  orderedRead: boolean
-  unsupportedReason?: string
-}
 
 interface OpenVideoInput {
   input: Input
@@ -84,26 +55,28 @@ const MAX_ORDERED_DECODE_PIXELS = 4096 * 2160
 class UnsupportedMediaError extends Error {}
 class CancelledAnalysisError extends Error {}
 
-const cancelledJobs = new Set<string>()
+const jobs = new Map<string, AbortController>()
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   const message = event.data
   if (message.type === 'cancel') {
-    cancelledJobs.add(message.jobId)
+    jobs.get(message.jobId)?.abort()
     return
   }
-  void analyze(message.jobId, message.input)
+  const controller = new AbortController()
+  jobs.set(message.jobId, controller)
+  void analyze(message, controller.signal)
 })
 
 function isCancelled(jobId: string): boolean {
-  return cancelledJobs.has(jobId)
+  return jobs.get(jobId)?.signal.aborted ?? false
 }
 
 function assertNotCancelled(jobId: string): void {
   if (isCancelled(jobId)) throw new CancelledAnalysisError('Analysis cancelled')
 }
 
-function post(message: WorkerResponse): void {
+function post(message: TimelineDiffWorkerResponse): void {
   self.postMessage(message)
 }
 
@@ -150,6 +123,7 @@ function normalizeFrameTimings(packets: FrameTiming[], trackEnd: number): FrameT
 async function readSourceMetadata(
   source: TimelineDiffSource,
   jobId: string,
+  collectKeys: boolean,
 ): Promise<SourceMetadata> {
   const { input, track } = await openVideoInput(source)
   try {
@@ -163,15 +137,21 @@ async function readSourceMetadata(
     const packetSink = new EncodedPacketSink(track)
     const packets: FrameTiming[] = []
     let hasDeltaFrames = false
+    const avcKeyTimes =
+      collectKeys && !source.hasAlpha && (await track.getCodec()) === 'avc'
+        ? new Set<number>()
+        : undefined
 
     for await (const packet of packetSink.packets(undefined, undefined, { metadataOnly: true })) {
       assertNotCancelled(jobId)
       hasDeltaFrames ||= packet.type === 'delta'
+      if (packet.type === 'key') avcKeyTimes?.add(packet.timestamp)
       packets.push({ timestamp: packet.timestamp, duration: packet.duration })
     }
 
     packets.sort((a, b) => a.timestamp - b.timestamp)
     return {
+      avcKeyTimes,
       frames: normalizeFrameTimings(packets, trackEnd),
       displayWidth,
       displayHeight,
@@ -188,6 +168,7 @@ async function readSourceMetadata(
 async function scanSources(
   sources: TimelineDiffSource[],
   jobId: string,
+  collectKeys: boolean,
 ): Promise<Map<string, SourceMetadata>> {
   const result = new Map<string, SourceMetadata>()
   for (const source of sources) {
@@ -204,7 +185,7 @@ async function scanSources(
     }
 
     try {
-      result.set(source.id, await readSourceMetadata(source, jobId))
+      result.set(source.id, await readSourceMetadata(source, jobId, collectKeys))
     } catch (error) {
       if (error instanceof CancelledAnalysisError) throw error
       result.set(source.id, {
@@ -318,16 +299,20 @@ function makeScore(
   }
 }
 
-async function analyze(jobId: string, request: TimelineDiffRequest): Promise<void> {
+async function analyze(
+  message: Exclude<WorkerRequest, { type: 'cancel' }>,
+  signal: AbortSignal,
+): Promise<void> {
+  const { jobId, input: request } = message
+  let tail: ReturnType<typeof startTimelineDiffTail> | undefined
   const sources = new Map(request.sources.map((source) => [source.id, source]))
-  const metadataByMediaId = new Map<string, SourceMetadata>()
   const mediaIds = new Set([...request.clipsA, ...request.clipsB].map((clip) => clip.mediaId))
   let workspace: PairWorkspace | null = null
   let completedFrames = 0
   let totalFrames = 0
   let batch: TimelineDiffFrameScore[] = []
   let lastProgressAt = Date.now()
-  let outcome: Extract<WorkerResponse, { type: 'finished' }>
+  let outcome: Extract<TimelineDiffWorkerResponse, { type: 'finished' }>
 
   const flushProgress = () => {
     if (batch.length === 0) return
@@ -362,19 +347,47 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
     const scanList = [...mediaIds]
       .map((id) => sources.get(id))
       .filter((source): source is TimelineDiffSource => source !== undefined)
-    const scannedSources = await scanSources(scanList, jobId)
-    for (const [id, metadata] of scannedSources) metadataByMediaId.set(id, metadata)
-
-    const eventTimes = collectTimelineDiffEventTimes(
-      request.duration,
-      request.clipsA,
-      request.clipsB,
-      new Map([...metadataByMediaId].map(([id, metadata]) => [id, metadata.frames])),
-    )
+    const metadataByMediaId =
+      message.type === 'tail'
+        ? message.metadata
+        : await scanSources(scanList, jobId, request.parallel)
+    const eventTimes =
+      message.type === 'tail'
+        ? message.eventTimes
+        : collectTimelineDiffEventTimes(
+            request.duration,
+            request.clipsA,
+            request.clipsB,
+            new Map([...metadataByMediaId].map(([id, metadata]) => [id, metadata.frames])),
+          )
     totalFrames = Math.max(0, eventTimes.length - 1)
 
-    for (let index = 0; index < totalFrames; index++) {
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+    const split =
+      message.type === 'analyze' &&
+      navigator.hardwareConcurrency >= 4 &&
+      (memory === undefined || memory > 4)
+        ? findTimelineDiffSplit(request, metadataByMediaId, eventTimes)
+        : null
+    const firstIndex = message.type === 'tail' ? message.startIndex : 0
+    for (let index = firstIndex; index < totalFrames; index++) {
       assertNotCancelled(jobId)
+      if (tail && index === split) {
+        await disposeWorkspace()
+        flushProgress()
+        while (index < totalFrames) {
+          const frames = await tail.take()
+          assertNotCancelled(jobId)
+          if (frames.length === 0) break
+          index += frames.length
+          completedFrames = index
+          batch = frames
+          flushProgress()
+        }
+        tail.stop()
+        tail = undefined
+        if (index >= totalFrames) break
+      }
       const startTime = eventTimes[index]
       const endTime = eventTimes[index + 1]
       if (endTime - startTime <= 1e-7) continue
@@ -499,8 +512,33 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
         }
       }
 
+      if (tail && score.status !== 'compared') {
+        // 並列時の資源不足と素材固有の失敗を区別するため、単独で同じ区間を再試行する。
+        tail.stop()
+        tail = undefined
+        index--
+        continue
+      }
       batch.push(score)
       completedFrames = index + 1
+      if (index === 0 && split !== null && score.status === 'compared') {
+        flushProgress()
+        try {
+          tail = startTimelineDiffTail(
+            {
+              type: 'tail',
+              jobId,
+              input: request,
+              metadata: metadataByMediaId,
+              eventTimes,
+              startIndex: split,
+            },
+            signal,
+          )
+        } catch {
+          // 子Workerを起動できない環境ではそのまま全編を走査する。
+        }
+      }
       if (batch.length >= 1024 || Date.now() - lastProgressAt >= 500) flushProgress()
       if (index % 16 === 15) await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
@@ -529,8 +567,9 @@ async function analyze(jobId: string, request: TimelineDiffRequest): Promise<voi
       }
     }
   } finally {
+    tail?.stop()
     await disposeWorkspace()
-    cancelledJobs.delete(jobId)
+    jobs.delete(jobId)
   }
   flushProgress()
   post(outcome)

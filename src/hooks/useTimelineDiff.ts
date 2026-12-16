@@ -1,45 +1,18 @@
 import { useEffect } from 'react'
 
-import type { TimelineDiffFrameScore } from '../lib/media/timelineDiff'
+import type {
+  TimelineDiffRequest,
+  TimelineDiffSource,
+  TimelineDiffWorkerResponse,
+} from '../lib/media/timelineDiffParallel'
 import { useMediaStore } from '../stores/mediaStore'
 import { usePersistenceStore } from '../stores/persistenceStore'
 import { useTimelineDiffStore } from '../stores/timelineDiffStore'
 import { useTimelineStore } from '../stores/timelineStore'
-import type { TimelineClip, MediaType } from '../types'
-
-interface TimelineDiffSource {
-  id: string
-  type: MediaType
-  file: File
-  hasAlpha: boolean
-}
-
-interface TimelineDiffWorkerInput {
-  duration: number
-  clipsA: TimelineClip[]
-  clipsB: TimelineClip[]
-  sources: TimelineDiffSource[]
-  colorThreshold: number
-  resolution: 'standard' | 'detailed'
-}
-
-type TimelineDiffWorkerResponse =
-  | {
-      type: 'progress'
-      jobId: string
-      completedFrames: number
-      totalFrames: number
-      frames: TimelineDiffFrameScore[]
-    }
-  | {
-      type: 'finished'
-      jobId: string
-      status: 'complete' | 'partial' | 'unsupported' | 'error'
-      message?: string
-    }
+import type { TimelineClip } from '../types'
 
 interface TimelineDiffSnapshot {
-  input: TimelineDiffWorkerInput
+  input: TimelineDiffRequest
   fingerprint: string
 }
 
@@ -109,6 +82,7 @@ function buildSnapshot(): TimelineDiffSnapshot {
   return {
     fingerprint,
     input: {
+      parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF === '1',
       duration: timeline.duration,
       clipsA,
       clipsB,
