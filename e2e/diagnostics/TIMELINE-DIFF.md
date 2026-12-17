@@ -109,6 +109,21 @@ $env:TIMELINE_DIFF_REFERENCE = 'large-video.local/timeline-diff-baseline.json'
 | `TIMELINE_DIFF_RESUME=6000`         | `TIMELINE_DIFF_REFERENCE` の先頭6,000区間を確定済みにして開始する。残り3,000区間を計測し、全結果を照合する。                                                                                                                                                                     |
 | `TIMELINE_DIFF_MEMORY=1`            | 専用ブラウザーと子プロセスを約2秒間隔で調べ、常駐メモリーの観測最大値を記録する。共有メモリーを含むため、過去のPSSと直接比較できない。                                                                                                                                           |
 
+中止後の再開を比較する場合は、同じ参考結果の先頭6,000区間から次の2条件を実行する。
+`TIMELINE_DIFF_BUILD`、`TIMELINE_DIFF_KNOWN`、`TIMELINE_DIFF_REFERENCE` は上記と同じ設定を使う。
+
+```powershell
+$env:TIMELINE_DIFF_RESUME = '6000'
+$env:TIMELINE_DIFF_WHOLE_RANGE_SPLIT = '1'
+node e2e/diagnostics/timeline-diff.mjs A.mp4 B.mp4 300 0 0 standard
+$env:TIMELINE_DIFF_WHOLE_RANGE_SPLIT = '0'
+node e2e/diagnostics/timeline-diff.mjs A.mp4 B.mp4 300 0 0 standard
+Remove-Item Env:TIMELINE_DIFF_RESUME, Env:TIMELINE_DIFF_WHOLE_RANGE_SPLIT
+```
+
+`1` は製品既定と同じ全編基準の分割で、すでに150秒の分割点を過ぎているため、残り3,000区間を単一Workerで処理する。
+`0` は未確定範囲の250秒付近で分け、後半1,500区間を採用する。初回の実行と、短い残りでの再開も同じ切り替えで回帰を確認する。
+
 製品画面の診断では、ファイル選択から両動画の最初のフレーム提示通知まで、最初の解析通知まで、Workerの完了通知と画面の完了表示までを個別に測る。
 ファイルを選んだ後に自動で始まる解析を使い、画面の診断でも既知の全区間を照合する。
 シークはタイムルーラーから行う。A/B両方でシーク要求を記録し、要求後に届く提示通知のメディア時刻が要求したフレームに合うことを確認する。物理画面への表示時刻は計測しない。
