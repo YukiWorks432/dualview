@@ -1,8 +1,10 @@
 import { VideoSampleSink, type CanvasSink, type InputVideoTrack } from 'mediabunny'
 
+import type { TimelineDiffProfile } from './timelineDiffParallel'
+
 // 4K → 640×360 では Mediabunny と同じ順に縮小する。途中で同じ面を
 // 読み書きしないようにし、同期描画中の2面だけを A/B で共有する。
-export function createUhdScaler() {
+export function createUhdScaler(willReadFrequently = false, profile?: TimelineDiffProfile) {
   // Firefoxでは不透明な描画面への描画にMediabunnyの回避処理が必要。
   if (navigator.userAgent.includes('Firefox')) return null
   const large = new OffscreenCanvas(2560, 1440).getContext('2d', { alpha: true })
@@ -15,7 +17,7 @@ export function createUhdScaler() {
     track: InputVideoTrack,
     fallback: CanvasSink,
   ): Pick<CanvasSink, 'canvases' | 'getCanvas'> => {
-    const out = new OffscreenCanvas(640, 360).getContext('2d', { alpha: false })
+    const out = new OffscreenCanvas(640, 360).getContext('2d', { alpha: false, willReadFrequently })
     if (!out) return fallback
     out.imageSmoothingQuality = 'high'
     out.globalCompositeOperation = 'copy'
@@ -44,6 +46,7 @@ export function createUhdScaler() {
                 disabled = true
                 return
               }
+              const scaleStart = profile ? performance.now() : 0
               large.clearRect(0, 0, 2560, 1440)
               frame.drawWithFit(large, { fit: 'contain' })
               half.drawImage(large.canvas, 0, 0, 2560, 1440, 0, 0, 1280, 720)
@@ -51,6 +54,10 @@ export function createUhdScaler() {
               if (large.isContextLost() || half.isContextLost() || out.isContextLost()) {
                 disabled = true
                 return
+              }
+              if (profile) {
+                profile.scaleMs += performance.now() - scaleStart
+                profile.scaledFrames++
               }
             } finally {
               frame.close()

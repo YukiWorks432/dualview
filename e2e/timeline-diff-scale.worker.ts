@@ -8,11 +8,11 @@ function pixels(canvas: HTMLCanvasElement | OffscreenCanvas) {
   return context.getImageData(0, 0, 640, 360).data
 }
 
-self.onmessage = async ({ data }: MessageEvent<File>) => {
-  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(data) })
+self.onmessage = async ({ data }: MessageEvent<{ file: File; frequent: boolean }>) => {
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(data.file) })
   try {
     const track = await input.getPrimaryVideoTrack()
-    const scale = createUhdScaler()
+    const scale = createUhdScaler(data.frequent)
     if (!track || !scale) throw new Error('The UHD scaler is unavailable')
     const reference = new CanvasSink(track, {
       width: 640,

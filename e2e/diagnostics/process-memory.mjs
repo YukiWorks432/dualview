@@ -40,9 +40,22 @@ export function startMemorySampling(rootPid, phase, intervalMs = 100) {
     const startedAt = performance.now()
     const sample = { startedAt, phase: phase() }
     try {
-      const { stdout } = await exec('ps', ['-e', '-o', 'pid=,ppid=,rss='], {
+      const [command, args] =
+        process.platform === 'win32'
+          ? [
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                'Get-CimInstance Win32_Process -Filter "Name LIKE \'%chrome%\'" | ForEach-Object { "{0} {1} {2}" -f $_.ProcessId,$_.ParentProcessId,[math]::Floor([double]$_.WorkingSetSize / 1024) }',
+              ],
+            ]
+          : ['ps', ['-e', '-o', 'pid=,ppid=,rss=']]
+      const { stdout } = await exec(command, args, {
         timeout: 3000,
         maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
       })
       Object.assign(sample, browserProcessSample(stdout, rootPid))
     } catch (error) {

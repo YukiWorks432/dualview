@@ -11,6 +11,10 @@ export interface TimelineDiffSource {
 export interface TimelineDiffRequest {
   parallel: boolean
   separateScale?: boolean
+  frequentReadback?: boolean
+  diagnosticThreeWay?: boolean
+  diagnosticWholeRangeSplit?: boolean
+  profile?: boolean
   duration: number
   clipsA: TimelineClip[]
   clipsB: TimelineClip[]
@@ -40,6 +44,18 @@ export interface TailRequest {
   metadata: Map<string, SourceMetadata>
   eventTimes: number[]
   startIndex: number
+  endIndex?: number
+}
+
+export interface TimelineDiffProfile {
+  metadataMs: number
+  frameWaitMs: number
+  scaleMs: number
+  scaledFrames: number
+  readbackMs: number
+  readbacks: number
+  compareMs: number
+  tailWaitMs: number
 }
 
 export type TimelineDiffWorkerResponse =
@@ -56,6 +72,8 @@ export type TimelineDiffWorkerResponse =
       status: 'complete' | 'partial' | 'unsupported' | 'error' | 'stale'
       resumable?: boolean
       splitIndex?: number
+      secondSplitIndex?: number
+      profile?: TimelineDiffProfile[]
       tailFrames?: number
       fallback?: { reason: string; index: number }
       message?: string
@@ -67,7 +85,8 @@ export function planTimelineDiff(
   request: TimelineDiffRequest,
   metadata: Map<string, SourceMetadata>,
   times: readonly number[],
-): { split: number | null } | null {
+  firstIndex = 0,
+): { split: number | null; secondSplit?: number } | null {
   const { clipsA, clipsB, resolution, duration } = request
   if (resolution !== 'standard' || clipsA.length !== 1 || clipsB.length !== 1) {
     return null
@@ -93,6 +112,13 @@ export function planTimelineDiff(
 
   // 素材の欠落、可変フレームレート、時刻ずれは従来の連続走査へ戻す。
   const step = duration / count
+  const rangeStart =
+    !request.diagnosticWholeRangeSplit && duration - times[firstIndex] >= 10 ? firstIndex : 0
+  const remaining = count - rangeStart
+  const middle = rangeStart + remaining / 2
+  const triple = request.diagnosticThreeWay && firstIndex === 0 && duration >= 30
+  let firstThird: number | null = null
+  let secondThird: number | null = null
   let common: number | null = null
   let staggered: number | null = null
   let keyA = -Infinity
@@ -108,22 +134,41 @@ export function planTimelineDiff(
     )
       return null
 
-    if (!request.parallel || duration < 10) continue
+    if (!request.parallel || duration - times[rangeStart] < 10) continue
     const isKeyA = a.avcKeyTimes.has(frame.timestamp)
     const isKeyB = b.avcKeyTimes.has(frame.timestamp)
     if (isKeyA) keyA = frame.timestamp
     if (isKeyB) keyB = frame.timestamp
-    if (i < count / 3 || i > (2 * count) / 3) continue
+    if (triple && isKeyA && isKeyB) {
+      if (
+        i >= count / 4 &&
+        i <= (5 * count) / 12 &&
+        (firstThird === null || Math.abs(i - count / 3) < Math.abs(firstThird - count / 3))
+      ) {
+        firstThird = i
+      }
+      if (
+        i >= (7 * count) / 12 &&
+        i <= (3 * count) / 4 &&
+        (secondThird === null ||
+          Math.abs(i - (2 * count) / 3) < Math.abs(secondThird - (2 * count) / 3))
+      ) {
+        secondThird = i
+      }
+    }
+    if (i < rangeStart + remaining / 3 || i > rangeStart + (2 * remaining) / 3) continue
 
     // 共通キーを優先し、ない場合だけ片側の先行デコードを1秒まで許す。
-    const distance = Math.abs(i - count / 2)
+    const distance = Math.abs(i - middle)
     if (isKeyA && isKeyB) {
-      if (common === null || distance < Math.abs(common - count / 2)) common = i
+      if (common === null || distance < Math.abs(common - middle)) common = i
     } else if ((isKeyA || isKeyB) && Math.abs(keyA - keyB) <= 1) {
-      if (staggered === null || distance < Math.abs(staggered - count / 2)) staggered = i
+      if (staggered === null || distance < Math.abs(staggered - middle)) staggered = i
     }
   }
-  return { split: common ?? staggered }
+  return firstThird !== null && secondThird !== null
+    ? { split: firstThird, secondSplit: secondThird }
+    : { split: common ?? staggered }
 }
 
 export function matchesResumePoint(resume: ResumePoint, times: readonly number[]): boolean {
@@ -148,6 +193,7 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
   let wake: (() => void) | undefined
 
   let failure: string | undefined
+  let profile: TimelineDiffProfile[] | undefined
 
   function stop() {
     if (closed) return
@@ -165,12 +211,14 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
   worker.onmessage = ({ data }: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (closed || data.jobId !== request.jobId) return
     if (data.type === 'finished') {
+      profile = data.profile
       if (data.status !== 'complete') failure = data.status
       stop()
       return
     }
     if (
       data.totalFrames !== request.eventTimes.length - 1 ||
+      data.completedFrames > (request.endIndex ?? request.eventTimes.length - 1) ||
       data.completedFrames !== received + data.frames.length ||
       data.frames.some(
         (frame, i) =>
@@ -220,6 +268,9 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
   return {
     stop,
     take,
+    get profile() {
+      return profile
+    },
     get failure() {
       return failure
     },

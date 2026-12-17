@@ -90,6 +90,30 @@ describe('timeline difference partitioning', () => {
     },
   )
 
+  it('balances the unchecked suffix and keeps original interval indices', () => {
+    const { input, metadata, a, b } = example()
+    input.duration = 300
+    const times = Array.from({ length: 9001 }, (_, i) => i / 30)
+    for (const clip of [...input.clipsA, ...input.clipsB]) {
+      clip.outPoint = clip.endTime = 300
+    }
+    for (const source of [a, b]) {
+      source.frames = times.slice(0, -1).map((timestamp) => ({ timestamp, duration: 1 / 30 }))
+      source.avcKeyTimes = new Set(times.filter((_, i) => i % 150 === 0))
+    }
+    expect(planTimelineDiff(input, metadata, times, 3000)).toEqual({ split: 6000 })
+    expect(planTimelineDiff(input, metadata, times, 6000)).toEqual({ split: 7500 })
+    expect(planTimelineDiff(input, metadata, times, 8701)?.split).toBeLessThan(8701)
+    expect(planTimelineDiff({ ...input, diagnosticThreeWay: true }, metadata, times)).toEqual({
+      split: 3000,
+      secondSplit: 6000,
+    })
+    b.avcKeyTimes = new Set([0, 150])
+    expect(planTimelineDiff({ ...input, diagnosticThreeWay: true }, metadata, times)).toEqual({
+      split: 4500,
+    })
+  })
+
   it('requires every committed boundary and the original length to resume', () => {
     const intervals = [
       { startTime: 0, endTime: 1 },

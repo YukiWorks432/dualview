@@ -1,6 +1,7 @@
 import type { CanvasSink } from 'mediabunny'
 
 import type { FrameTiming } from './timelineDiff'
+import type { TimelineDiffProfile } from './timelineDiffParallel'
 
 const TIMESTAMP_TOLERANCE = 1e-6
 
@@ -44,6 +45,7 @@ function isOpaque(context: ReturnType<typeof get2dContext>): boolean {
 export function createTimelineFrameReader(
   sink: Pick<CanvasSink, 'canvases' | 'getCanvas'>,
   sequentialEnd?: number,
+  profile?: TimelineDiffProfile,
 ) {
   let sequence: ReturnType<CanvasSink['canvases']> | undefined
   let last: FramePixels | undefined
@@ -83,7 +85,12 @@ export function createTimelineFrameReader(
 
     const { canvas } = result
     const context = get2dContext(canvas)
+    const readbackStart = profile ? performance.now() : 0
     const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+    if (profile) {
+      profile.readbackMs += performance.now() - readbackStart
+      profile.readbacks++
+    }
     last = { timing, data, opaque: isOpaque(context) }
     return last
   }
