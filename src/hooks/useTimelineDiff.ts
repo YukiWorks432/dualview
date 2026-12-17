@@ -85,6 +85,7 @@ function buildSnapshot(): TimelineDiffSnapshot {
       parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
       balanceResume: import.meta.env.VITE_TIMELINE_DIFF_BALANCED_RESUME === '1',
       separateScale: true,
+      previewTail: true,
       duration: timeline.duration,
       clipsA,
       clipsB,
@@ -147,6 +148,7 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
   const resume = continuePartial
     ? {
         totalFrames: store.totalFrames,
+        savedTail: store.savedTail,
         intervals: store.frames.map(({ startTime, endTime }) => ({ startTime, endTime })),
       }
     : undefined
@@ -193,10 +195,20 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     }
 
     const current = useTimelineDiffStore.getState()
+    if (event.data.type === 'preview') {
+      current.updatePreview(jobId, event.data.partition, event.data.range)
+      return
+    }
     if (event.data.status === 'stale') {
       if (current.jobId === jobId) current.invalidate(event.data.message)
     } else {
-      current.finishAnalysis(jobId, event.data.status, event.data.message, event.data.resumable)
+      current.finishAnalysis(
+        jobId,
+        event.data.status,
+        event.data.message,
+        event.data.resumable,
+        event.data.savedTail,
+      )
     }
     worker.terminate()
     activeJob = null

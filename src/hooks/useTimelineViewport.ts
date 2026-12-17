@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react'
 import type { RefObject, PointerEvent as ReactPointerEvent } from 'react'
 
 import { snapTimeToFrame } from '../lib/utils'
@@ -7,6 +7,21 @@ import { useTimelineStore } from '../stores/timelineStore'
 import { useKeyboardShortcuts } from './useKeyboardShortcuts'
 
 export function useTimelineViewport(containerRef: RefObject<HTMLDivElement | null>) {
+  const videoPlacementRevision = useTimelineStore((state) => state.videoPlacementRevision)
+  const fitRevision = useRef(videoPlacementRevision)
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (fitRevision.current === videoPlacementRevision || !el?.clientWidth) return
+    const state = useTimelineStore.getState()
+    const end = state.tracks.reduce(
+      (latest, track) => track.clips.reduce((max, clip) => Math.max(max, clip.endTime), latest),
+      0,
+    )
+    if (end <= 0) return
+    fitRevision.current = videoPlacementRevision
+    state.setZoom(Math.floor(el.clientWidth) / (50 * end))
+    el.scrollLeft = 0
+  }, [containerRef, videoPlacementRevision])
   const [view, setView] = useState({ left: 0, width: 1000, top: 0 })
   const [scrubbing, setScrubbing] = useState(false)
   const [hand, setHand] = useState(false)

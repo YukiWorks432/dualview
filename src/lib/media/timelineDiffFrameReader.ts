@@ -57,9 +57,9 @@ export function createTimelineFrameReader(
     await current?.return()
   }
 
-  async function read({ timing, time }: FrameRequest): Promise<FramePixels> {
+  async function prepare({ timing, time }: FrameRequest) {
     // 異なるfpsやトリムで片側だけが進む場合、もう一方の画素を再取得しない。
-    if (last?.timing === timing) return last
+    if (last?.timing === timing) return { pixels: last } as const
     last = undefined
 
     let result
@@ -83,10 +83,19 @@ export function createTimelineFrameReader(
     result ??= await sink.getCanvas(time)
     if (!result) throw new Error(`Frame at ${time.toFixed(6)} seconds could not be decoded`)
 
-    const { canvas } = result
+    return { canvas: result.canvas, timing } as const
+  }
+
+  function readPixels(
+    prepared: Awaited<ReturnType<typeof prepare>>,
+    y = 0,
+    height?: number,
+  ): FramePixels {
+    if (prepared.pixels) return prepared.pixels
+    const { canvas, timing } = prepared
     const context = get2dContext(canvas)
     const readbackStart = profile ? performance.now() : 0
-    const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+    const { data } = context.getImageData(0, y, canvas.width, height ?? canvas.height)
     if (profile) {
       profile.readbackMs += performance.now() - readbackStart
       profile.readbacks++
@@ -95,5 +104,16 @@ export function createTimelineFrameReader(
     return last
   }
 
-  return { read, close }
+  async function read(request: FrameRequest) {
+    return readPixels(await prepare(request))
+  }
+
+  async function readUnscaled({ time, timing }: FrameRequest) {
+    await close()
+    const result = await sink.getCanvas(time)
+    if (!result) throw new Error('Frame could not be read after losing the shared canvas')
+    return readPixels({ canvas: result.canvas, timing })
+  }
+
+  return { read, prepare, readPixels, readUnscaled, close }
 }

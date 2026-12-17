@@ -52,6 +52,23 @@ if (
     'Known comparison requires both 300-second, 3 GiB fixtures at standard resolution',
   )
 }
+const savedTailSpec = process.env.TIMELINE_DIFF_SAVED_TAIL
+let savedTail
+if (savedTailSpec) {
+  const [startIndex, length] = savedTailSpec.split(':').map(Number)
+  if (
+    !prefixCount ||
+    !reference ||
+    !Number.isSafeInteger(startIndex) ||
+    !Number.isSafeInteger(length) ||
+    length <= 0 ||
+    startIndex < prefixCount ||
+    startIndex + length > reference.length
+  ) {
+    throw new Error('TIMELINE_DIFF_SAVED_TAIL requires start:length in the reference result')
+  }
+  savedTail = { startIndex, frames: reference.slice(startIndex, startIndex + length) }
+}
 const profile = process.env.TIMELINE_DIFF_PROFILE === '1'
 const memoryEnabled = process.env.TIMELINE_DIFF_MEMORY === '1'
 const diagnosticThreeWay = process.env.TIMELINE_DIFF_THREE_WAY === '1'
@@ -59,16 +76,20 @@ const diagnosticWholeRangeSplit = process.env.TIMELINE_DIFF_WHOLE_RANGE_SPLIT ==
 const frequentReadback = process.env.TIMELINE_DIFF_FREQUENT_READBACK === '1'
 const parallel = process.env.VITE_PARALLEL_TIMELINE_DIFF !== '0'
 const separateScale = process.env.SEPARATE_SCALE !== '0'
+const readback = process.env.TIMELINE_DIFF_READBACK
+if (readback && !['individual', 'paired', 'packed'].includes(readback))
+  throw new Error('TIMELINE_DIFF_READBACK must be individual, paired, or packed')
+const build = { outDir: process.env.TIMELINE_DIFF_DIST ?? 'dist' }
 const options = { host: '127.0.0.1', port: 4178, open: false }
 let workerPath = '/src/lib/media/timelineDiff.worker.ts'
 if (production) {
-  const assets = await readdir('dist/assets')
+  const assets = await readdir(resolve(build.outDir, 'assets'))
   const entries = assets.filter((name) => /^timelineDiff\.worker-.*\.js$/.test(name))
   if (entries.length !== 1) throw new Error('Build the application with pnpm build first.')
   workerPath = '/assets/' + entries[0]
 }
 const server = production
-  ? await preview({ preview: options })
+  ? await preview({ build, preview: options })
   : await createServer({ server: options })
 let browser
 let memory
@@ -98,7 +119,9 @@ try {
       diagnosticThreeWay,
       diagnosticWholeRangeSplit,
       frequentReadback,
+      readback,
       prefix,
+      savedTail,
       referenceCount,
     }) => {
       const files = [...document.querySelector('input').files]
@@ -126,6 +149,8 @@ try {
         diagnosticThreeWay,
         balanceResume: !diagnosticWholeRangeSplit,
         frequentReadback,
+        readback,
+        previewTail: true,
         duration,
         clipsA: [a],
         clipsB: [b],
@@ -177,13 +202,16 @@ try {
         type: 'analyze',
         jobId: 'bench',
         input,
-        resume: prefix.length ? { intervals: prefix, totalFrames: referenceCount } : undefined,
+        resume: prefix.length
+          ? { intervals: prefix, totalFrames: referenceCount, savedTail }
+          : undefined,
       }
       let start = performance.now()
       const worker = new Worker(url, { type: 'module' })
       return new Promise((resolve, reject) => {
         const frames = []
         let firstResultMs
+        let firstTailHighlightMs
         worker.onerror = (error) => reject(new Error(error.message))
         worker.onmessage = ({ data }) => {
           if (data.type === 'ready') {
@@ -195,17 +223,35 @@ try {
               reject(new Error('Non-contiguous progress'))
               return
             }
+            if (
+              firstTailHighlightMs === undefined &&
+              data.frames.some(
+                (frame) =>
+                  frame.startTime >= duration / (diagnosticThreeWay ? 3 : 2) &&
+                  frame.differenceRate >= 0.02,
+              )
+            )
+              firstTailHighlightMs = performance.now() - start
             frames.push(...data.frames)
+          } else if (data.type === 'preview') {
+            if (
+              firstTailHighlightMs === undefined &&
+              data.range?.frames.some((frame) => frame.differenceRate >= 0.02)
+            )
+              firstTailHighlightMs = performance.now() - start
           } else if (data.status === 'complete') {
             resolve({
               ms: performance.now() - start,
               firstResultMs,
+              firstTailHighlightMs,
+              readback,
               frames,
               separateScale,
               splitIndex: data.splitIndex,
               secondSplitIndex: data.secondSplitIndex,
               profile: data.profile,
               tailFrames: data.tailFrames,
+              reusedFrames: data.reusedFrames,
               fallback: data.fallback,
               ...data.counts,
             })
@@ -228,11 +274,13 @@ try {
       diagnosticThreeWay,
       diagnosticWholeRangeSplit,
       frequentReadback,
+      readback,
       prefix:
         reference
           ?.slice(0, prefixCount)
           .map(({ startTime, endTime }) => ({ startTime, endTime })) ?? [],
       referenceCount: reference?.length,
+      savedTail,
     },
   )
   const { frames: measured, ...counts } = result
@@ -254,6 +302,9 @@ try {
       (diagnosticThreeWay && counts.secondSplitIndex !== 6000) ||
       counts.tailFrames !== (diagnosticThreeWay ? 6000 : 4500))
       ? ['Expected parallel path did not complete']
+      : []),
+    ...(savedTail && savedTail.frames.length !== counts.reusedFrames
+      ? ['Expected saved tail was not reused']
       : []),
     ...(known && !parallel && counts.tailFrames !== 0
       ? ['Unexpected tail frames in serial run']

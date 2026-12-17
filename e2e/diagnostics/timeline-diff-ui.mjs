@@ -22,6 +22,7 @@ if (known && sizes.some((size) => size !== 3_221_225_472)) {
   throw new Error('Known comparison requires both 3 GiB fixtures')
 }
 const server = await preview({
+  build: { outDir: process.env.TIMELINE_DIFF_DIST ?? 'dist' },
   preview: { host: '127.0.0.1', port: 4177, strictPort: true, open: false },
 })
 let browser

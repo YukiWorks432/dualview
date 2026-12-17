@@ -183,7 +183,10 @@ test('keeps a one-frame change and exposes its exact interval on hover', async (
   await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeEnabled()
 
   const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
-  await lane.hover({ position: { x: 19, y: 16 } })
+  const laneWidth = await lane.evaluate((canvas) =>
+    Number.parseFloat(canvas.parentElement?.style.width ?? '0'),
+  )
+  await lane.hover({ position: { x: (0.375 / 0.75) * laneWidth, y: 16 } })
   await expect(lane).toHaveAttribute('title', /0\.250–0\.500s.*100\.00%/)
 })
 
@@ -403,6 +406,36 @@ test('preserves a one-frame highlight after analyzing a long low-zoom sequence',
       }),
     )
     .toBeGreaterThan(0)
+  // 30秒の差分が列の内部に入るズームで、列の左端から移動する。
+  await page.evaluate(async () =>
+    (await import('/src/stores/timelineStore.ts')).useTimelineStore.getState().setZoom(0.103),
+  )
+  await expect
+    .poll(() =>
+      lane.evaluate((element) => Number.parseFloat(element.parentElement?.style.width ?? '0')),
+    )
+    .toBeCloseTo(75 * 5.15, 3)
+  const point = await lane.evaluate((element: HTMLCanvasElement) => {
+    const rect = element.getBoundingClientRect()
+    const width = Number.parseFloat(element.parentElement!.style.width)
+    const pixelsPerSecond = width / 75
+    const column = Math.floor((30 * pixelsPerSecond * element.width) / rect.width)
+    return {
+      x: rect.left + ((column + 0.1) * rect.width) / element.width,
+      y: rect.top + rect.height / 2,
+    }
+  })
+  await page.mouse.move(point.x, point.y)
+  await expect(lane).toHaveAttribute('title', /30\.000–30\.042s.*100\.00%/)
+  await page.mouse.click(point.x, point.y)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import('/src/stores/playbackStore.ts')).usePlaybackStore.getState().currentTime,
+      ),
+    )
+    .toBeCloseTo(30 + 1 / 48, 3)
 })
 
 test('keeps the single changed source frame at its trimmed and retimed timeline position', async ({
@@ -593,10 +626,17 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
   await expect(resume).toHaveCount(0)
   await seed()
   await expect(resume).toBeVisible()
-  await page.getByRole('slider', { name: 'Pixel difference threshold' }).press('ArrowRight')
-  await expect(page.getByText('Outdated', { exact: true }).first()).toBeVisible()
+  const pixel = page.getByRole('slider', { name: 'Pixel difference threshold' })
+  const apply = page.getByRole('button', { name: 'Apply & Analyze' })
+  await pixel.press('ArrowRight')
+  await expect(resume).toBeVisible()
+  await expect(apply).toBeVisible()
+  await pixel.press('ArrowLeft')
+  await expect(resume).toBeVisible()
+  await expect(apply).toHaveCount(0)
+  await pixel.press('ArrowRight')
+  await apply.click()
   await expect(resume).toHaveCount(0)
-  await page.getByRole('button', { name: 'Analyze', exact: true }).click()
   await expect(complete).toBeVisible()
   await seed()
   await page.evaluate(async () => {
@@ -611,4 +651,24 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
   })
   await expect(page.getByText('Outdated', { exact: true }).first()).toBeVisible()
   await expect(resume).toHaveCount(0)
+})
+
+test('fits both comparison tracks to the viewport when opening videos of different lengths', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'difference-a.webm')
+  await uploadToTrack(page, 'Media B', 'duration-75s-b.webm')
+  const viewport = page.locator('[data-timeline-scroll]')
+  const longest = page.locator('[data-clip]').last()
+  await expect(page.locator('[data-clip]')).toHaveCount(2)
+  await expect
+    .poll(async () => {
+      const frame = await viewport.boundingBox()
+      const clip = await longest.boundingBox()
+      return frame && clip ? Math.abs(frame.x + frame.width - clip.x - clip.width) : 100
+    })
+    .toBeLessThan(3)
 })

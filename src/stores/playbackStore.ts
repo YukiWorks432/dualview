@@ -24,7 +24,7 @@ interface PlaybackStore {
   play: () => void
   pause: () => void
   togglePlay: () => void
-  seek: (time: number) => void
+  seek: (time: number, options?: { exact: boolean }) => void
   setSpeed: (speed: number) => void
   shuttleForward: () => void
   shuttleBackward: () => void
@@ -190,10 +190,12 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
 
     togglePlay: () => (get().isPlaying ? get().pause() : get().play()),
 
-    seek: (time) => {
+    seek: (time, options) => {
       if (!Number.isFinite(time)) return
       const state = get()
-      const currentTime = Math.max(0, Math.min(state.snapTimeToFrame(time), lastFrameTime()))
+      const currentTime = options?.exact
+        ? Math.max(0, Math.min(time, state.getEffectiveDuration()))
+        : Math.max(0, Math.min(state.snapTimeToFrame(time), lastFrameTime()))
       publish({
         currentTime,
         seekRevision: state.seekRevision + 1,

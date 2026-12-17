@@ -6,6 +6,7 @@ import {
   type TimelineDiffFrameScore,
   type TimelineDiffSegment,
 } from '../lib/media/timelineDiff'
+import type { TimelineDiffRange } from '../lib/media/timelineDiffParallel'
 
 export type TimelineDiffResolution = 'standard' | 'detailed'
 export type TimelineDiffAnalysisStatus =
@@ -32,7 +33,10 @@ interface TimelineDiffStore {
   sourceFingerprint: string | null
   frames: TimelineDiffFrameScore[]
   segments: TimelineDiffSegment[]
+  preview: Record<number, TimelineDiffRange>
+  savedTail: TimelineDiffRange | undefined
 
+  applySettings: (threshold: number, resolution: TimelineDiffResolution) => void
   setColorThreshold: (threshold: number) => void
   setAreaThreshold: (threshold: number) => void
   setResolution: (resolution: TimelineDiffResolution) => void
@@ -44,12 +48,14 @@ interface TimelineDiffStore {
     completedFrames: number,
     totalFrames: number,
   ) => void
+  updatePreview: (jobId: string, partition: number, range: TimelineDiffRange | null) => void
   requestCancellation: (jobId: string) => void
   finishAnalysis: (
     jobId: string,
     status: 'complete' | 'partial' | 'unsupported' | 'error',
     message?: string,
     resumable?: boolean,
+    savedTail?: TimelineDiffRange,
   ) => void
   invalidate: (message?: string) => void
 }
@@ -77,6 +83,8 @@ function markSettingsStale(
           sourceFingerprint: null,
           frames: [],
           segments: [],
+          preview: {},
+          savedTail: undefined,
         }
       : {}),
   }
@@ -96,6 +104,13 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
   sourceFingerprint: null,
   frames: [],
   segments: [],
+  preview: {},
+  savedTail: undefined,
+
+  applySettings: (threshold, resolution) =>
+    set((state) =>
+      markSettingsStale(state, { colorThreshold: clampThreshold(threshold), resolution }),
+    ),
 
   setColorThreshold: (threshold) =>
     set((state) => {
@@ -132,6 +147,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
       sourceFingerprint,
       frames: [],
       segments: [],
+      preview: {},
+      savedTail: undefined,
     }),
 
   resumeAnalysis: (jobId) => set({ status: 'analyzing', jobId, canResume: false, message: null }),
@@ -154,6 +171,22 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
       }
     }),
 
+  updatePreview: (jobId, partition, range) =>
+    set((state) => {
+      if (state.jobId !== jobId || state.status !== 'analyzing') return state
+      const current = state.preview[partition]
+      if (!range && !current) return state
+      const preview = { ...state.preview }
+      if (range) {
+        preview[partition] = current
+          ? { startIndex: current.startIndex, frames: current.frames.concat(range.frames) }
+          : range
+      } else {
+        delete preview[partition]
+      }
+      return { preview }
+    }),
+
   requestCancellation: (jobId) =>
     set((state) =>
       state.jobId === jobId && state.status === 'analyzing'
@@ -161,7 +194,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
         : state,
     ),
 
-  finishAnalysis: (jobId, status, message, resumable = false) =>
+  finishAnalysis: (jobId, status, message, resumable = false, savedTail) =>
     set((state) =>
       state.jobId === jobId
         ? {
@@ -175,6 +208,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
               state.frames.every((frame) => frame.status === 'compared'),
             message: message ?? null,
             jobId: null,
+            preview: {},
+            savedTail: status === 'partial' && resumable ? savedTail : undefined,
             progress: status === 'complete' ? 100 : state.progress,
           }
         : state,
@@ -195,6 +230,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
         sourceFingerprint: null,
         frames: [],
         segments: [],
+        preview: {},
+        savedTail: undefined,
       }
     }),
 }))
