@@ -75,6 +75,7 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const lastDrawRef = useRef({ key: '', frameCount: 0, hasPreview: false })
   const pixelKindsRef = useRef(new Uint8Array(0))
+  const releasedPointer = useRef<ReturnType<typeof pointerPosition> | null>(null)
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
   const [pointer, setPointer] = useState<{ x: number; width: number; pixels: number } | null>(null)
@@ -261,12 +262,21 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         className="block h-[34px] w-full cursor-crosshair"
         onClick={(event) => {
           event.stopPropagation()
-          const target = targetAt(pointerPosition(event))
+          // Chromium の click では座標が整数になるため、直前の pointerup から列を選ぶ。
+          const position = event.detail > 0 ? releasedPointer.current : null
+          releasedPointer.current = null
+          const target = targetAt(position ?? pointerPosition(event))
           const exact = Boolean(target.frame && isHighlighted(target.frame, areaThreshold))
           seek(target.time, { exact })
         }}
-        onMouseMove={(event) => setPointer(pointerPosition(event))}
-        onMouseLeave={() => setPointer(null)}
+        onPointerDown={() => {
+          releasedPointer.current = null
+        }}
+        onPointerUp={(event) => {
+          if (event.button === 0) releasedPointer.current = pointerPosition(event)
+        }}
+        onPointerMove={(event) => setPointer(pointerPosition(event))}
+        onPointerLeave={() => setPointer(null)}
         role="img"
         aria-label="Read-only A/B difference lane. Click to seek the shared timeline."
         title={hoverTitle}

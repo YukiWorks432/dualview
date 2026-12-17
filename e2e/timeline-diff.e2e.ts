@@ -46,7 +46,7 @@ async function sampleFrameDifferenceRates(
         const rect = canvas.getBoundingClientRect()
         const clientX = rect.left + (index + 0.5) * (laneWidth / frameCount)
         canvas.dispatchEvent(
-          new MouseEvent('mousemove', { bubbles: true, clientX, clientY: rect.top + 16 }),
+          new PointerEvent('pointermove', { bubbles: true, clientX, clientY: rect.top + 16 }),
         )
       },
       { index, frameCount, laneWidth },
@@ -363,93 +363,107 @@ test('clears session results after switching projects during analysis', async ({
   await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
 })
 
-test('preserves a one-frame highlight after analyzing a long low-zoom sequence', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/')
-  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+for (const dpr of [1, 2]) {
+  test.describe('Difference lane at device scale ' + dpr, () => {
+    test.use({ deviceScaleFactor: dpr })
+    test('preserves a one-frame highlight after analyzing a long low-zoom sequence', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Hide filmstrip' }).click()
 
-  await uploadToTrack(page, 'Media A', 'duration-75s-a.webm')
-  await uploadToTrack(page, 'Media B', 'duration-75s-b.webm')
-  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 90_000 })
-  await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeEnabled()
+      await uploadToTrack(page, 'Media A', 'duration-75s-a.webm')
+      await uploadToTrack(page, 'Media B', 'duration-75s-b.webm')
+      await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({
+        timeout: 90_000,
+      })
+      await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeEnabled()
 
-  const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
-  await lane.evaluate((canvas: HTMLCanvasElement) => {
-    const laneWidth = Number.parseFloat(canvas.parentElement?.style.width ?? '0')
-    const pixelsPerSecond = laneWidth / 75
-    const rect = canvas.getBoundingClientRect()
-    canvas.dispatchEvent(
-      new MouseEvent('mousemove', {
-        bubbles: true,
-        clientX: rect.left + 30.02 * pixelsPerSecond,
-        clientY: rect.top + 16,
-      }),
-    )
-  })
-  await expect(lane).toHaveAttribute('title', /30\.000–30\.042s.*100\.00%/)
+      const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
+      await lane.evaluate((canvas: HTMLCanvasElement) => {
+        const laneWidth = Number.parseFloat(canvas.parentElement?.style.width ?? '0')
+        const pixelsPerSecond = laneWidth / 75
+        const rect = canvas.getBoundingClientRect()
+        canvas.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            clientX: rect.left + 30.02 * pixelsPerSecond,
+            clientY: rect.top + 16,
+          }),
+        )
+      })
+      await expect(lane).toHaveAttribute('title', /30\.000–30\.042s.*100\.00%/)
 
-  const zoomOut = page.locator('button:has(svg.lucide-zoom-out)')
-  for (let step = 0; step < 30; step++) await zoomOut.click()
-  await expect
-    .poll(() =>
-      lane.evaluate((canvas: HTMLCanvasElement) => {
-        const context = canvas.getContext('2d')
-        if (!context) return 0
-        const { data, width } = context.getImageData(0, 0, canvas.width, 1)
-        let highlightedPixels = 0
-        for (let offset = 0; offset < width * 4; offset += 4) {
-          if (data[offset] > 120 && data[offset] > data[offset + 1] * 1.5) highlightedPixels++
+      const zoomOut = page.locator('button:has(svg.lucide-zoom-out)')
+      for (let step = 0; step < 30; step++) await zoomOut.click()
+      await expect
+        .poll(() =>
+          lane.evaluate((canvas: HTMLCanvasElement) => {
+            const context = canvas.getContext('2d')
+            if (!context) return 0
+            const { data, width } = context.getImageData(0, 0, canvas.width, 1)
+            let highlightedPixels = 0
+            for (let offset = 0; offset < width * 4; offset += 4) {
+              if (data[offset] > 120 && data[offset] > data[offset + 1] * 1.5) highlightedPixels++
+            }
+            return highlightedPixels
+          }),
+        )
+        .toBeGreaterThan(0)
+      // 30秒の差分が列の内部に入るズームで、列の左端から移動する。
+      const expectedPixelsPerSecond = dpr === 2 ? 5.25 : 5.15
+      await page.evaluate(
+        async (pixelsPerSecond) =>
+          (await import('/src/stores/timelineStore.ts')).useTimelineStore
+            .getState()
+            .setZoom(pixelsPerSecond / 50),
+        expectedPixelsPerSecond,
+      )
+      await expect
+        .poll(() =>
+          lane.evaluate((element) => Number.parseFloat(element.parentElement?.style.width ?? '0')),
+        )
+        .toBeCloseTo(75 * expectedPixelsPerSecond, 3)
+      const point = await lane.evaluate((element: HTMLCanvasElement, dpr) => {
+        const rect = element.getBoundingClientRect()
+        const width = Number.parseFloat(element.parentElement!.style.width)
+        const pixelsPerSecond = width / 75
+        const column = Math.floor((30 * pixelsPerSecond * element.width) / rect.width)
+        return {
+          x: rect.left + ((column + (dpr === 2 ? 0.7 : 0.1)) * rect.width) / element.width,
+          y: rect.top + rect.height / 2,
         }
-        return highlightedPixels
-      }),
-    )
-    .toBeGreaterThan(0)
-  // 30秒の差分が列の内部に入るズームで、列の左端から移動する。
-  await page.evaluate(async () =>
-    (await import('/src/stores/timelineStore.ts')).useTimelineStore.getState().setZoom(0.103),
-  )
-  await expect
-    .poll(() =>
-      lane.evaluate((element) => Number.parseFloat(element.parentElement?.style.width ?? '0')),
-    )
-    .toBeCloseTo(75 * 5.15, 3)
-  const point = await lane.evaluate((element: HTMLCanvasElement) => {
-    const rect = element.getBoundingClientRect()
-    const width = Number.parseFloat(element.parentElement!.style.width)
-    const pixelsPerSecond = width / 75
-    const column = Math.floor((30 * pixelsPerSecond * element.width) / rect.width)
-    return {
-      x: rect.left + ((column + 0.1) * rect.width) / element.width,
-      y: rect.top + rect.height / 2,
-    }
+      }, dpr)
+      await page.mouse.move(point.x, point.y)
+      await expect(lane).toHaveAttribute('title', /30\.000–30\.042s.*100\.00%/)
+      await page.mouse.click(point.x, point.y)
+      await expect
+        .poll(() =>
+          page.evaluate(
+            async () =>
+              (await import('/src/stores/playbackStore.ts')).usePlaybackStore.getState()
+                .currentTime,
+          ),
+        )
+        .toBeCloseTo(30 + 1 / 48, 3)
+      const fps = await page.evaluate(
+        async () =>
+          (await import('/src/stores/timelineStore.ts')).useTimelineStore.getState().frameRate,
+      )
+      await page.keyboard.press('PageUp')
+      await expect
+        .poll(() =>
+          page.evaluate(
+            async () =>
+              (await import('/src/stores/playbackStore.ts')).usePlaybackStore.getState()
+                .currentTime,
+          ),
+        )
+        .toBeCloseTo(30 - 1 / fps, 3)
+    })
   })
-  await page.mouse.move(point.x, point.y)
-  await expect(lane).toHaveAttribute('title', /30\.000–30\.042s.*100\.00%/)
-  await page.mouse.click(point.x, point.y)
-  await expect
-    .poll(() =>
-      page.evaluate(
-        async () =>
-          (await import('/src/stores/playbackStore.ts')).usePlaybackStore.getState().currentTime,
-      ),
-    )
-    .toBeCloseTo(30 + 1 / 48, 3)
-  const fps = await page.evaluate(
-    async () =>
-      (await import('/src/stores/timelineStore.ts')).useTimelineStore.getState().frameRate,
-  )
-  await page.keyboard.press('PageUp')
-  await expect
-    .poll(() =>
-      page.evaluate(
-        async () =>
-          (await import('/src/stores/playbackStore.ts')).usePlaybackStore.getState().currentTime,
-      ),
-    )
-    .toBeCloseTo(30 - 1 / fps, 3)
-})
+}
 
 test('keeps the single changed source frame at its trimmed and retimed timeline position', async ({
   page,
@@ -519,7 +533,7 @@ test('measures both resolutions on long high-resolution video and preserves lane
     Reflect.set(window, '__appliedResolutions', [])
     const post = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message, options) {
-      if (message.type === 'analyze') {
+      if (message.type === 'analyze' && message.jobId?.startsWith('timeline-diff-')) {
         Reflect.get(window, '__appliedResolutions').push(message.input.resolution)
       }
       post.call(this, message, options ?? [])
@@ -562,7 +576,7 @@ test('measures both resolutions on long high-resolution video and preserves lane
     const pixelsPerSecond = laneWidth / 4
     const rect = canvas.getBoundingClientRect()
     canvas.dispatchEvent(
-      new MouseEvent('mousemove', {
+      new PointerEvent('pointermove', {
         bubbles: true,
         clientX: rect.left + 3.75 * pixelsPerSecond,
         clientY: rect.top + 16,
