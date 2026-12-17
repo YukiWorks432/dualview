@@ -23,6 +23,11 @@ self.onmessage = async ({ data }: MessageEvent<{ file: File; frequent: boolean }
     const sink = scale(track, reference)
     if (sink === reference) throw new Error('Expected the separate scaling path')
     const actual = sink.canvases()
+    const scalePacked = createUhdScaler(data.frequent, undefined, true)
+    if (!scalePacked?.packed) throw new Error('Expected a shared readback canvas')
+    const packedA = scalePacked(track, reference, 0).canvases()
+    const packedB = scalePacked(track, reference, 360).canvases(0.5)
+    const referenceB = reference.canvases(0.5)
     const results = []
     try {
       for await (const frame of reference.canvases()) {
@@ -30,7 +35,22 @@ self.onmessage = async ({ data }: MessageEvent<{ file: File; frequent: boolean }
         if (next.done) throw new Error('Missing UHD frame')
         const a = pixels(frame.canvas)
         const b = pixels(next.value.canvas)
+        const left = await packedA.next()
+        if (left.done) throw new Error('Missing packed A frame')
+        const right = await packedB.next()
+        const other = await referenceB.next()
+        if (right.done !== other.done) throw new Error('Missing packed B frame')
+        let packedEqual = true
+        if (!right.done && !other.done) {
+          const expected = pixels(other.value.canvas)
+          if (left.value.canvas !== right.value.canvas) throw new Error('Expected a single canvas')
+          const joined = scalePacked.packed.getImageData(0, 0, 640, 720).data
+          packedEqual =
+            a.every((value, i) => value === joined[i]) &&
+            expected.every((value, i) => value === joined[a.length + i])
+        }
         results.push({
+          packedEqual,
           time: next.value.timestamp,
           equal: a.every((value, i) => value === b[i]),
           edge: b[639 * 4],
@@ -39,7 +59,7 @@ self.onmessage = async ({ data }: MessageEvent<{ file: File; frequent: boolean }
       if (!(await actual.next()).done) throw new Error('Unexpected extra UHD frame')
       self.postMessage(results)
     } finally {
-      await actual.return()
+      await Promise.all([actual.return(), packedA.return(), packedB.return(), referenceB.return()])
     }
   } catch (error) {
     self.postMessage(String(error))

@@ -12,6 +12,8 @@ export interface TimelineDiffRequest {
   parallel: boolean
   separateScale?: boolean
   frequentReadback?: boolean
+  readback?: 'individual' | 'paired' | 'packed'
+  previewTail?: boolean
   diagnosticThreeWay?: boolean
   balanceResume?: boolean
   profile?: boolean
@@ -32,7 +34,22 @@ export interface SourceMetadata {
   unsupportedReason?: string
 }
 
+export interface TimelineDiffRange {
+  startIndex: number
+  frames: TimelineDiffFrameScore[]
+}
+
+export function unconfirmedTimelineDiffFrames(
+  preview: Record<number, TimelineDiffRange>,
+  completedFrames: number,
+): TimelineDiffFrameScore[] {
+  return Object.values(preview).flatMap(({ startIndex, frames }) =>
+    frames.slice(Math.max(0, completedFrames - startIndex)),
+  )
+}
+
 export interface ResumePoint {
+  savedTail?: TimelineDiffRange
   intervals: TimelineDiffFrameInterval[]
   totalFrames: number
 }
@@ -67,6 +84,12 @@ export type TimelineDiffWorkerResponse =
       frames: TimelineDiffFrameScore[]
     }
   | {
+      type: 'preview'
+      jobId: string
+      partition: number
+      range: TimelineDiffRange | null
+    }
+  | {
       type: 'finished'
       jobId: string
       status: 'complete' | 'partial' | 'unsupported' | 'error' | 'stale'
@@ -75,6 +98,8 @@ export type TimelineDiffWorkerResponse =
       secondSplitIndex?: number
       profile?: TimelineDiffProfile[]
       tailFrames?: number
+      reusedFrames?: number
+      savedTail?: TimelineDiffRange
       fallback?: { reason: string; index: number }
       message?: string
     }
@@ -183,7 +208,11 @@ export function matchesResumePoint(resume: ResumePoint, times: readonly number[]
 
 // 後半が先に進んでも画素は渡さず、前半が追いつくまで評価値だけを保留する。
 // 起動失敗やデコーダー不足では、確定していない区間を親が引き取る。
-export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal) {
+export function startTimelineDiffTail(
+  request: TailRequest,
+  signal: AbortSignal,
+  onPreview?: (range: TimelineDiffRange | null) => void,
+) {
   const worker = new Worker(self.location.href, { type: 'module' })
   let closed = false
   let received = request.startIndex
@@ -204,6 +233,7 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
 
   function fail(reason: string) {
     failure = reason
+    onPreview?.(null)
     stop()
   }
 
@@ -211,11 +241,12 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
     if (closed || data.jobId !== request.jobId) return
     if (data.type === 'finished') {
       profile = data.profile
-      if (data.status !== 'complete') failure = data.status
-      stop()
+      if (data.status !== 'complete') fail(data.status)
+      else stop()
       return
     }
     if (
+      data.type !== 'progress' ||
       data.totalFrames !== request.eventTimes.length - 1 ||
       data.completedFrames > (request.endIndex ?? request.eventTimes.length - 1) ||
       data.completedFrames !== received + data.frames.length ||
@@ -229,6 +260,7 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
       fail('invalid-progress')
       return
     }
+    onPreview?.({ startIndex: received, frames: data.frames })
     received = data.completedFrames
     pending.push(...data.frames)
     wake?.()
@@ -267,6 +299,13 @@ export function startTimelineDiffTail(request: TailRequest, signal: AbortSignal)
   return {
     stop,
     take,
+    get savedRange(): TimelineDiffRange | undefined {
+      if (failure || offset === pending.length) return undefined
+      return {
+        startIndex: received - pending.length + offset,
+        frames: pending.slice(offset),
+      }
+    },
     get profile() {
       return profile
     },

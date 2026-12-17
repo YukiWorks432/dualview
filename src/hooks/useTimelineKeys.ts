@@ -37,9 +37,8 @@ export function useTimelineKeys() {
     ) {
       e.preventDefault()
       playback.pause()
-      playback.seek(
-        currentTime +
-          (['PageUp', 'ArrowLeft'].includes(e.code) ? -1 : 1) * (e.shiftKey ? 10 : 1) * dt,
+      playback.stepFrame(
+        (['PageUp', 'ArrowLeft'].includes(e.code) ? -1 : 1) * (e.shiftKey ? 10 : 1),
       )
       return
     }

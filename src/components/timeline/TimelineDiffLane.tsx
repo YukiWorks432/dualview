@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   findTimelineDiffFrameAtTime,
@@ -7,6 +7,7 @@ import {
   mergeTimelineDiffRasterInterval,
   type TimelineDiffFrameScore,
 } from '../../lib/media/timelineDiff'
+import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParallel'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
 
@@ -72,44 +73,62 @@ function statusLabel(status: string): string {
 
 export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLaneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const lastDrawRef = useRef({ key: '', frameCount: 0 })
+  const lastDrawRef = useRef({ key: '', frameCount: 0, hasPreview: false })
   const pixelKindsRef = useRef(new Uint8Array(0))
+  const releasedPointer = useRef<ReturnType<typeof pointerPosition> | null>(null)
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
-  const [hoveredTime, setHoveredTime] = useState<number | null>(null)
+  const [pointer, setPointer] = useState<{ x: number; width: number; pixels: number } | null>(null)
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const status = useTimelineDiffStore((state) => state.status)
   const frames = useTimelineDiffStore((state) => state.frames)
   const segments = useTimelineDiffStore((state) => state.segments)
-  const hoveredFrame = useMemo(
-    () => (hoveredTime === null ? null : findTimelineDiffFrameAtTime(frames, hoveredTime)),
-    [frames, hoveredTime],
+  const preview = useTimelineDiffStore((state) => state.preview)
+  const completed = useTimelineDiffStore((state) => state.completedFrames)
+  const provisional = useMemo(
+    () => unconfirmedTimelineDiffFrames(preview, completed),
+    [preview, completed],
   )
-  const hoveredSegment = useMemo(
-    () => (hoveredTime === null ? null : findTimelineDiffSegmentAtTime(segments, hoveredTime)),
-    [hoveredTime, segments],
-  )
+  const display = useMemo(() => frames.concat(provisional), [frames, provisional])
 
-  const handleMouseMove = useCallback(
-    (event: React.MouseEvent<HTMLCanvasElement>) => {
-      if (pixelsPerSecond <= 0) return
-      const rect = event.currentTarget.getBoundingClientRect()
-      const time = (event.clientX - rect.left) / pixelsPerSecond
-      setHoveredTime(time >= 0 && time < duration ? time : null)
-    },
-    [duration, pixelsPerSecond],
-  )
+  function targetAt({ x, width, pixels }: NonNullable<typeof pointer>) {
+    const time = Math.max(0, Math.min(duration, x / pixelsPerSecond))
+    const frame = findTimelineDiffFrameAtTime(display, time)
+    if (frame && isHighlighted(frame, areaThreshold)) return { time, frame }
+    if (width <= 0 || x < 0 || x >= width) return { time, frame }
 
-  const seekFromCanvas = useCallback(
-    (event: React.MouseEvent<HTMLCanvasElement>) => {
-      event.stopPropagation()
-      if (duration <= 0 || pixelsPerSecond <= 0) return
-      const rect = event.currentTarget.getBoundingClientRect()
-      const time = (event.clientX - rect.left) / pixelsPerSecond
-      seek(Math.max(0, Math.min(duration, time)))
-    },
-    [duration, pixelsPerSecond, seek],
-  )
+    const column = Math.floor((x * pixels) / width)
+    const start = (column * width) / (pixels * pixelsPerSecond)
+    const end = ((column + 1) * width) / (pixels * pixelsPerSecond)
+    let from = 0
+    let to = display.length
+    while (from < to) {
+      const mid = (from + to) >>> 1
+      if (display[mid].endTime <= start) from = mid + 1
+      else to = mid
+    }
+    let peak: TimelineDiffFrameScore | null = null
+    let strongest = 0
+    for (let i = from; i < display.length && display[i].startTime < end; i++) {
+      const candidate = display[i]
+      const kind = frameRasterValue(candidate, areaThreshold)
+      strongest = Math.max(strongest, kind)
+      if (kind !== 2 && kind !== 3) continue
+      if (
+        !peak ||
+        candidate.differenceRate! > peak.differenceRate! ||
+        (candidate.differenceRate === peak.differenceRate &&
+          Math.abs(candidate.sampleTime - time) < Math.abs(peak.sampleTime - time))
+      ) {
+        peak = candidate
+      }
+    }
+    return peak && strongest < 4 ? { time: peak.sampleTime, frame: peak } : { time, frame }
+  }
+
+  const hovered = pointer ? targetAt(pointer) : null
+  const hoveredFrame = hovered?.frame
+  const hoveredSegment = hovered ? findTimelineDiffSegmentAtTime(segments, hovered.time) : null
 
   const hoverTitle = hoveredFrame
     ? [
@@ -117,6 +136,7 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         hoveredFrame.status === 'compared'
           ? `Frame difference: ${((hoveredFrame.differenceRate ?? 0) * 100).toFixed(2)}%`
           : `${hoveredFrame.status}: ${hoveredFrame.reason ?? 'Frame unavailable'}`,
+        hoveredFrame.startTime >= (frames.at(-1)?.endTime ?? 0) ? 'Provisional' : null,
         hoveredSegment
           ? `Highlight peak: ${(hoveredSegment.maxDifferenceRate * 100).toFixed(2)}% at ${hoveredSegment.maxDifferenceTime.toFixed(3)}s`
           : null,
@@ -138,13 +158,17 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       const pixelWidth = Math.max(1, Math.min(32768, Math.ceil(width * dpr)))
       const key = [width, dpr, duration, pixelsPerSecond, areaThreshold, status].join(':')
       const previous = lastDrawRef.current
-      const needsFullDraw = previous.key !== key || frames.length < previous.frameCount
+      const needsFullDraw =
+        previous.key !== key ||
+        frames.length < previous.frameCount ||
+        previous.hasPreview ||
+        provisional.length > 0
 
-      if (needsFullDraw) {
+      if (canvas.width !== pixelWidth || canvas.height !== Math.ceil(height * dpr)) {
         canvas.width = pixelWidth
         canvas.height = Math.ceil(height * dpr)
-        pixelKindsRef.current = new Uint8Array(pixelWidth)
       }
+      if (needsFullDraw) pixelKindsRef.current = new Uint8Array(pixelWidth)
       const context = canvas.getContext('2d')
       if (!context) return
       context.setTransform(1, 0, 0, dpr, 0, 0)
@@ -154,39 +178,59 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         context.fillRect(0, 0, pixelWidth, height)
       }
 
-      const firstFrame = needsFullDraw ? 0 : previous.frameCount
-      const pixelKinds = pixelKindsRef.current
-      for (let index = firstFrame; index < frames.length; index++) {
-        const frame = frames[index]
-        const range = mapTimelineDiffIntervalToRaster(
-          frame.startTime,
-          frame.endTime,
-          pixelsPerSecond,
-          width,
-          pixelWidth,
-        )
-        if (!range) continue
-
-        const value = frameRasterValue(frame, areaThreshold)
-        if (!mergeTimelineDiffRasterInterval(pixelKinds, range.startPixel, range.endPixel, value)) {
-          continue
-        }
-
+      function paintRange(
+        scores: TimelineDiffFrameScore[],
+        from: number,
+        options: { top: number; height: number; kinds: Uint8Array },
+      ) {
+        if (!context) return
+        const { top, kinds } = options
         context.globalAlpha = 0.95
-        let runStart = range.startPixel
-        let runValue = pixelKinds[runStart]
-        for (let pixel = range.startPixel + 1; pixel <= range.endPixel; pixel++) {
-          const nextValue = pixel < range.endPixel ? pixelKinds[pixel] : -1
-          if (nextValue === runValue) continue
-          context.fillStyle = RASTER_COLORS[runValue] ?? RASTER_COLORS[0]
-          context.fillRect(runStart, 0, pixel - runStart, height)
-          runStart = pixel
-          runValue = nextValue
-        }
-      }
-      context.globalAlpha = 1
+        for (let index = from; index < scores.length; index++) {
+          const frame = scores[index]
+          const range = mapTimelineDiffIntervalToRaster(
+            frame.startTime,
+            frame.endTime,
+            pixelsPerSecond,
+            width,
+            pixelWidth,
+          )
+          if (
+            !range ||
+            !mergeTimelineDiffRasterInterval(
+              kinds,
+              range.startPixel,
+              range.endPixel,
+              frameRasterValue(frame, areaThreshold),
+            )
+          )
+            continue
 
-      if (needsFullDraw && frames.length === 0) {
+          let runStart = range.startPixel
+          let runValue = kinds[runStart]
+          for (let pixel = range.startPixel + 1; pixel <= range.endPixel; pixel++) {
+            const nextValue = pixel < range.endPixel ? kinds[pixel] : -1
+            if (nextValue === runValue) continue
+            context.fillStyle = RASTER_COLORS[runValue] ?? RASTER_COLORS[0]
+            context.fillRect(runStart, top, pixel - runStart, options.height)
+            runStart = pixel
+            runValue = nextValue
+          }
+        }
+        context.globalAlpha = 1
+      }
+
+      paintRange(frames, needsFullDraw ? 0 : previous.frameCount, {
+        top: 0,
+        height,
+        kinds: pixelKindsRef.current,
+      })
+      // 暫定範囲は下の帯に描き、上の確定済み領域と区別する。
+      if (provisional.length) {
+        paintRange(provisional, 0, { top: 24, height: 10, kinds: new Uint8Array(pixelWidth) })
+      }
+
+      if (needsFullDraw && frames.length === 0 && provisional.length === 0) {
         context.fillStyle = '#84909b'
         context.font = '11px system-ui'
         context.textAlign = 'center'
@@ -197,14 +241,14 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         context.fillText(emptyMessage, pixelWidth / 2, 21)
       }
 
-      lastDrawRef.current = { key, frameCount: frames.length }
+      lastDrawRef.current = { key, frameCount: frames.length, hasPreview: provisional.length > 0 }
     }
 
     draw()
     const observer = new ResizeObserver(draw)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [areaThreshold, duration, frames, pixelsPerSecond, status])
+  }, [areaThreshold, duration, frames, pixelsPerSecond, provisional, status])
 
   return (
     <div
@@ -216,9 +260,23 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       <canvas
         ref={canvasRef}
         className="block h-[34px] w-full cursor-crosshair"
-        onClick={seekFromCanvas}
-        onMouseMove={handleMouseMove}
-        onMouseLeave={() => setHoveredTime(null)}
+        onClick={(event) => {
+          event.stopPropagation()
+          // Chromium の click では座標が整数になるため、直前の pointerup から列を選ぶ。
+          const position = event.detail > 0 ? releasedPointer.current : null
+          releasedPointer.current = null
+          const target = targetAt(position ?? pointerPosition(event))
+          const exact = Boolean(target.frame && isHighlighted(target.frame, areaThreshold))
+          seek(target.time, { exact })
+        }}
+        onPointerDown={() => {
+          releasedPointer.current = null
+        }}
+        onPointerUp={(event) => {
+          if (event.button === 0) releasedPointer.current = pointerPosition(event)
+        }}
+        onPointerMove={(event) => setPointer(pointerPosition(event))}
+        onPointerLeave={() => setPointer(null)}
         role="img"
         aria-label="Read-only A/B difference lane. Click to seek the shared timeline."
         title={hoverTitle}
@@ -230,4 +288,14 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       />
     </div>
   )
+}
+
+function pointerPosition(event: React.MouseEvent<HTMLCanvasElement>) {
+  const rect = event.currentTarget.getBoundingClientRect()
+  return { x: event.clientX - rect.left, width: rect.width, pixels: event.currentTarget.width }
+}
+
+function isHighlighted(frame: TimelineDiffFrameScore, threshold: number) {
+  const kind = frameRasterValue(frame, threshold)
+  return kind === 2 || kind === 3
 }

@@ -46,6 +46,7 @@ export function TemporalDiffGraph({ isVisible }: TemporalDiffGraphProps) {
   const status = useTimelineDiffStore((state) => state.status)
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore((state) => state.progress)
+  const hasPreview = useTimelineDiffStore((state) => Object.keys(state.preview).length > 0)
   const frames = useTimelineDiffStore((state) => state.frames)
   const segments = useTimelineDiffStore((state) => state.segments)
 
@@ -231,8 +232,9 @@ export function TemporalDiffGraph({ isVisible }: TemporalDiffGraphProps) {
         </div>
         <span className="text-xs text-text-muted" title={message ?? undefined}>
           {statusLabel(status)}
-          {status === 'analyzing' ? ' ' + progress.toFixed(0) + '%' : ''}
+          {status === 'analyzing' ? ' ' + progress + '% confirmed' : ''}
           {frames.length > 0 ? ' · ' + peakCount + ' highlighted intervals' : ''}
+          {hasPreview ? ' · Confirmed intervals only' : ''}
         </span>
       </div>
       <div ref={containerRef} className="h-32 relative">

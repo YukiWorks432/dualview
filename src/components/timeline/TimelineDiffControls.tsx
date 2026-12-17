@@ -1,14 +1,18 @@
 import { ArrowLeft, ArrowRight, Loader2, Play, Square } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import {
   cancelTimelineDiffAnalysis,
   resumeTimelineDiffAnalysis,
   startTimelineDiffAnalysis,
 } from '../../hooks/useTimelineDiff'
-import { findNextTimelineDiffSegment } from '../../lib/media/timelineDiff'
+import {
+  buildTimelineDiffSegments,
+  findNextTimelineDiffSegment,
+} from '../../lib/media/timelineDiff'
+import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParallel'
 import { usePlaybackStore } from '../../stores/playbackStore'
-import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
+import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
 import { Select } from '../ui/select'
@@ -39,16 +43,38 @@ export function TimelineDiffControls() {
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
   const canResume = useTimelineDiffStore((state) => state.canResume)
-  const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
+  const activeColor = useTimelineDiffStore((state) => state.colorThreshold)
+  const activeResolution = useTimelineDiffStore((state) => state.resolution)
+  const fingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
+  const [draft, setDraft] = useState<{
+    fingerprint: string
+    color: number
+    resolution: TimelineDiffResolution
+  } | null>(null)
+  // プロジェクト・素材・設定が切り替わったら候補を破棄する。
+  if (draft && draft.fingerprint !== fingerprint) setDraft(null)
+  const currentDraft = draft?.fingerprint === fingerprint ? draft : null
+  const colorThreshold = currentDraft?.color ?? activeColor
+  const resolution = currentDraft?.resolution ?? activeResolution
+  const changed = colorThreshold !== activeColor || resolution !== activeResolution
+  const updateDraft = (color: number, resolution: TimelineDiffResolution) => {
+    if (fingerprint) setDraft({ fingerprint, color, resolution })
+    else useTimelineDiffStore.getState().applySettings(color, resolution)
+  }
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
-  const resolution = useTimelineDiffStore((state) => state.resolution)
-  const setColorThreshold = useTimelineDiffStore((state) => state.setColorThreshold)
   const setAreaThreshold = useTimelineDiffStore((state) => state.setAreaThreshold)
-  const setResolution = useTimelineDiffStore((state) => state.setResolution)
   const status = useTimelineDiffStore((state) => state.status)
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore((state) => state.progress)
-  const segments = useTimelineDiffStore((state) => state.segments)
+  const confirmed = useTimelineDiffStore((state) => state.segments)
+  const preview = useTimelineDiffStore((state) => state.preview)
+  const completed = useTimelineDiffStore((state) => state.completedFrames)
+  const provisional = useMemo(
+    () =>
+      buildTimelineDiffSegments(unconfirmedTimelineDiffFrames(preview, completed), areaThreshold),
+    [preview, completed, areaThreshold],
+  )
+  const segments = useMemo(() => confirmed.concat(provisional), [confirmed, provisional])
   const canAnalyze =
     (tracks.find((track) => track.type === 'a')?.clips.length ?? 0) > 0 &&
     (tracks.find((track) => track.type === 'b')?.clips.length ?? 0) > 0
@@ -70,14 +96,22 @@ export function TimelineDiffControls() {
       <span className="font-medium text-text-secondary">A/B difference</span>
       <span className="text-text-muted" title={message ?? undefined}>
         {statusLabel(status)}
-        {status === 'analyzing' ? ` ${progress.toFixed(0)}%` : ''}
+        {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
       </span>
+      {provisional.length > 0 && (
+        <span
+          className="text-text-secondary"
+          title="Confirmed progress is shown separately. Provisional highlights may change."
+        >
+          Provisional highlights: {provisional.length}
+        </span>
+      )}
       {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
       {canResume && (
         <button
           onClick={resumeTimelineDiffAnalysis}
           className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary hover:bg-surface-hover"
-          title="Continue from the first unanalyzed interval"
+          title="Continue with the applied settings and reuse verified intervals"
         >
           <Play className="h-3 w-3" /> Resume
         </button>
@@ -91,7 +125,7 @@ export function TimelineDiffControls() {
         >
           <Square className="h-3 w-3" /> Cancel
         </button>
-      ) : (
+      ) : !changed ? (
         <button
           onClick={startTimelineDiffAnalysis}
           disabled={!canAnalyze}
@@ -104,10 +138,10 @@ export function TimelineDiffControls() {
         >
           <Play className="h-3 w-3" /> Analyze
         </button>
-      )}
+      ) : null}
       <label
         className="flex items-center gap-1 text-text-muted"
-        title="Pixelmatch color threshold from 0 to 1"
+        title="Pixel color threshold. Changes require analysis."
       >
         Pixel{' '}
         <Slider
@@ -116,14 +150,14 @@ export function TimelineDiffControls() {
           max={1}
           step={0.01}
           value={colorThreshold}
-          onChange={(event) => setColorThreshold(Number(event.target.value))}
+          onChange={(event) => updateDraft(Number(event.target.value), resolution)}
           className="w-14 shrink-0"
         />
         <span className="w-7 text-text-secondary">{colorThreshold.toFixed(2)}</span>
       </label>
       <label
         className="flex items-center gap-1 text-text-muted"
-        title="Minimum differing pixel area to highlight"
+        title="Minimum differing area to highlight. Updates existing results immediately."
       >
         Area{' '}
         <Slider
@@ -137,12 +171,15 @@ export function TimelineDiffControls() {
         />
         <span className="w-8 text-text-secondary">{(areaThreshold * 100).toFixed(1)}%</span>
       </label>
-      <label className="flex items-center gap-1 text-text-muted">
+      <label
+        className="flex items-center gap-1 text-text-muted"
+        title="Resolution changes require analysis."
+      >
         Resolution
         <Select
           aria-label="Analysis resolution"
           value={resolution}
-          onValueChange={(value) => setResolution(value as 'standard' | 'detailed')}
+          onValueChange={(value) => updateDraft(colorThreshold, value as TimelineDiffResolution)}
           options={[
             { value: 'standard', label: '640 px' },
             { value: 'detailed', label: 'Full' },
@@ -150,6 +187,33 @@ export function TimelineDiffControls() {
           className="surface-control h-6 w-auto ui-radius-sm border px-1 text-[10px] text-text-secondary"
         />
       </label>
+      {changed && (
+        <>
+          <span className="text-text-secondary">
+            Applied: {activeColor.toFixed(2)} ·{' '}
+            {activeResolution === 'standard' ? '640 px' : 'Full'}
+          </span>
+          <button
+            type="button"
+            disabled={status === 'cancelling' || !canAnalyze}
+            className="surface-control ui-radius-sm border px-1.5 disabled:opacity-40"
+            onClick={() => {
+              setDraft(null)
+              useTimelineDiffStore.getState().applySettings(colorThreshold, resolution)
+              startTimelineDiffAnalysis()
+            }}
+          >
+            Apply &amp; Analyze
+          </button>
+          <button
+            type="button"
+            className="surface-control ui-radius-sm border px-1.5"
+            onClick={() => setDraft(null)}
+          >
+            Discard
+          </button>
+        </>
+      )}
       <span className="flex items-center gap-1 text-text-muted" aria-label="Difference lane legend">
         <i className="h-2 w-2 bg-[#ff6974]" /> Diff
         <i className="ml-1 h-2 w-2 bg-[#e6a23c]" /> Gap
@@ -158,7 +222,9 @@ export function TimelineDiffControls() {
       </span>
       <span className="ml-auto inline-flex items-center gap-1">
         <button
-          onClick={() => previousSegment && seek(previousSegment.maxDifferenceTime)}
+          onClick={() =>
+            previousSegment && seek(previousSegment.maxDifferenceTime, { exact: true })
+          }
           disabled={!previousSegment}
           className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
           title="Previous highlighted interval"
@@ -167,7 +233,7 @@ export function TimelineDiffControls() {
           <ArrowLeft className="h-3 w-3" />
         </button>
         <button
-          onClick={() => nextSegment && seek(nextSegment.maxDifferenceTime)}
+          onClick={() => nextSegment && seek(nextSegment.maxDifferenceTime, { exact: true })}
           disabled={!nextSegment}
           className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
           title="Next highlighted interval"

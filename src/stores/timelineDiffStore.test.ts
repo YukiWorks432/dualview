@@ -29,7 +29,7 @@ describe('timeline difference session results', () => {
     expect(useTimelineDiffStore.getState().frames).toHaveLength(1)
     expect(useTimelineDiffStore.getState().segments).toHaveLength(1)
 
-    useTimelineDiffStore.getState().setColorThreshold(0.2)
+    useTimelineDiffStore.getState().applySettings(0.2, 'standard')
 
     expect(useTimelineDiffStore.getState().status).toBe('stale')
     expect(useTimelineDiffStore.getState().frames).toHaveLength(0)
@@ -94,4 +94,14 @@ describe('resuming a cancelled comparison', () => {
     store.finishAnalysis('failure', 'partial', undefined, true)
     expect(useTimelineDiffStore.getState().canResume).toBe(false)
   })
+})
+
+it('does not show 100 percent until the worker confirms completion', () => {
+  useTimelineDiffStore.getState().beginAnalysis('long-comparison', 'pair')
+  useTimelineDiffStore.getState().appendFrames('long-comparison', [], 8999, 9000)
+  expect(useTimelineDiffStore.getState().progress).toBe(99)
+  useTimelineDiffStore.getState().appendFrames('long-comparison', [], 9000, 9000)
+  expect(useTimelineDiffStore.getState().progress).toBe(99)
+  useTimelineDiffStore.getState().finishAnalysis('long-comparison', 'complete')
+  expect(useTimelineDiffStore.getState().progress).toBe(100)
 })

@@ -3,7 +3,10 @@ import path from 'node:path'
 import { expect, test } from '@playwright/test'
 
 import type { TimelineDiffFrameScore } from '../src/lib/media/timelineDiff'
-import type { TimelineDiffWorkerResponse } from '../src/lib/media/timelineDiffParallel'
+import type {
+  TimelineDiffRange,
+  TimelineDiffWorkerResponse,
+} from '../src/lib/media/timelineDiffParallel'
 
 test('compares the frames across an AVC split exactly once, including after worker failure', async ({
   page,
@@ -18,6 +21,7 @@ test('compares the frames across an AVC split exactly once, including after work
   })
   test.skip(!avc, 'This Chromium build does not support H.264 decoding.')
   let baseline: TimelineDiffFrameScore[] = []
+  let saved: { prefix: number; tail: TimelineDiffRange } | undefined
   for (const mode of [
     'serial',
     'parallel',
@@ -25,6 +29,9 @@ test('compares the frames across an AVC split exactly once, including after work
     'staggered',
     'low-memory',
     'cancel',
+    'cancel-with-tail',
+    'reuse-tail',
+    'reject-tail',
     'resume-before',
     'resume-at',
     'resume-after',
@@ -47,7 +54,7 @@ test('compares the frames across an AVC split exactly once, including after work
       )
 
     const result = await page.evaluate(
-      async ({ mode, baseline, duration }) => {
+      async ({ mode, baseline, duration, saved }) => {
         const files = [...document.querySelector('input')!.files!]
         const sources = files.map((file, i) => ({
           file,
@@ -73,6 +80,7 @@ test('compares the frames across an AVC split exactly once, including after work
           resolution: 'standard',
           parallel: mode !== 'serial' && mode !== 'long-serial',
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
+          previewTail: mode === 'cancel-with-tail',
           balanceResume: mode === 'resume-balanced',
         }
         const prefixes: Partial<Record<typeof mode, number>> = {
@@ -83,15 +91,18 @@ test('compares the frames across an AVC split exactly once, including after work
           'resume-balanced': 180,
           stale: 49,
         }
-        const prefix = prefixes[mode] ?? 0
+        const reuse = mode === 'reuse-tail' || mode === 'reject-tail'
+        const prefix = reuse ? saved!.prefix : (prefixes[mode] ?? 0)
         const resume = prefix
           ? {
               totalFrames: duration * 10,
+              savedTail: reuse ? saved?.tail : undefined,
               intervals: baseline
                 .slice(0, prefix)
                 .map(({ startTime, endTime }) => ({ startTime, endTime })),
             }
           : undefined
+        if (mode === 'reject-tail') resume!.savedTail!.frames[0].startTime += 0.01
         if (mode === 'stale' && resume) resume.intervals[1].endTime = 0.19
         // Keep eligibility independent of CI runner CPU/memory limits. Observe the actual
         // nested worker and inject a load failure before the first tail result in one run.
@@ -100,11 +111,19 @@ test('compares the frames across an AVC split exactly once, including after work
         Object.defineProperties(navigator, {
           hardwareConcurrency: { value: 8 }, deviceMemory: { value: ${mode === 'low-memory' ? 4 : 8} },
         })
-        if (${mode === 'cancel'}) {
+        if (${mode === 'cancel-with-tail'}) {
+          const read = OffscreenCanvasRenderingContext2D.prototype.getImageData
+          OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
+            const deadline = performance.now() + 15
+            while (performance.now() < deadline) {}
+            return read.apply(this, args)
+          }
+        }
+        if (${mode === 'cancel' || mode === 'cancel-with-tail'}) {
           const post = self.postMessage.bind(self)
           self.postMessage = data => {
             post(data)
-            if (data.type === 'progress') {
+            if (${mode === 'cancel'} ? data.type === 'progress' : data.type === 'preview' && data.range) {
               self.dispatchEvent(new MessageEvent('message',{data:{type:'cancel',jobId:data.jobId}}))
             }
           }
@@ -125,6 +144,8 @@ test('compares the frames across an AVC split exactly once, including after work
         const worker = new Worker(url, { type: 'module' })
         const frames: TimelineDiffFrameScore[] = []
         let splits = 0
+        let firstPreview: TimelineDiffRange | undefined
+        let completedBeforePreview: number | undefined
         let finished: Extract<TimelineDiffWorkerResponse, { type: 'finished' }> | undefined
         try {
           await new Promise<void>((resolve, reject) => {
@@ -134,19 +155,23 @@ test('compares the frames across an AVC split exactly once, including after work
                 worker.postMessage({ type: 'analyze', jobId: 'test', input, resume })
               if (data.type === 'split') splits++
               if (data.type === 'progress') frames.push(...data.frames)
+              if (data.type === 'preview' && data.range && !firstPreview) {
+                firstPreview = data.range
+                completedBeforePreview = frames.length
+              }
               if (data.type === 'finished') {
                 finished = data
                 resolve()
               }
             }
           })
-          return { frames, splits, finished, prefix }
+          return { frames, splits, finished, prefix, firstPreview, completedBeforePreview }
         } finally {
           worker.terminate()
           URL.revokeObjectURL(url)
         }
       },
-      { mode, baseline, duration },
+      { mode, baseline, duration, saved },
     )
     const serial = mode === 'serial' || mode === 'long-serial'
     if (serial) baseline = result.frames
@@ -155,6 +180,18 @@ test('compares the frames across an AVC split exactly once, including after work
       expect(result.frames).toHaveLength(1)
       continue
     }
+    if (mode === 'cancel-with-tail') {
+      const tail = result.finished?.savedTail
+      expect(result.finished).toMatchObject({ status: 'partial', resumable: true })
+      expect(tail?.startIndex).toBe(50)
+      expect(result.completedBeforePreview).toBeLessThan(50)
+      expect(result.firstPreview?.frames[0].differenceRate).toBe(1)
+      expect(tail?.frames.length).toBeGreaterThan(0)
+      saved = { prefix: result.frames.length, tail: tail! }
+      continue
+    }
+    if (mode === 'reuse-tail') expect(result.finished?.reusedFrames).toBe(saved?.tail.frames.length)
+    if (mode === 'reject-tail') expect(result.finished?.reusedFrames).toBe(0)
     if (mode === 'stale') {
       expect(result.finished?.status).toBe('stale')
       expect(result.frames).toEqual([])
@@ -162,6 +199,7 @@ test('compares the frames across an AVC split exactly once, including after work
     }
     const expectedTail = {
       parallel: 50,
+      'reject-tail': 50,
       staggered: 50,
       'resume-before': 50,
       'three-way': 200,
@@ -225,20 +263,20 @@ test('the 4K comparison path preserves the reference pixels, including thin line
       const file = document.querySelector('input')!.files![0]
       const worker = new Worker('/e2e/timeline-diff-scale.worker.ts', { type: 'module' })
       try {
-        return await new Promise<{ time: number; equal: boolean; edge: number }[]>(
-          (resolve, reject) => {
-            worker.onmessage = ({ data }) =>
-              Array.isArray(data) ? resolve(data) : reject(new Error(data))
-            worker.onerror = (e) => reject(new Error(e.message))
-            worker.postMessage({ file, frequent })
-          },
-        )
+        return await new Promise<
+          { time: number; equal: boolean; packedEqual: boolean; edge: number }[]
+        >((resolve, reject) => {
+          worker.onmessage = ({ data }) =>
+            Array.isArray(data) ? resolve(data) : reject(new Error(data))
+          worker.onerror = (e) => reject(new Error(e.message))
+          worker.postMessage({ file, frequent })
+        })
       } finally {
         worker.terminate()
       }
     }, frequent)
     expect(results.map((r) => r.time)).toEqual([0, 0.5, 1])
-    expect(results.map((r) => r.equal)).toEqual([true, true, true])
+    expect(results.map((r) => r.equal && r.packedEqual)).toEqual([true, true, true])
     expect(results[1].edge).toBeLessThan(results[0].edge)
   }
 })

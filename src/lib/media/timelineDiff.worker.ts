@@ -19,6 +19,7 @@ import {
   planTimelineDiff,
   matchesResumePoint,
   type ResumePoint,
+  type TimelineDiffRange,
   startTimelineDiffTail,
   type SourceMetadata,
   type TailRequest,
@@ -46,6 +47,8 @@ interface PairWorkspace {
   b: FrameReader
   width: number
   height: number
+  readback: TimelineDiffRequest['readback']
+  packed: OffscreenCanvasRenderingContext2D | null
 }
 
 interface FrameReader {
@@ -234,9 +237,11 @@ async function createPairWorkspace(
   metadataA: SourceMetadata,
   metadataB: SourceMetadata,
   request: TimelineDiffRequest,
+  aligned: boolean,
   profile?: TimelineDiffProfile,
 ): Promise<PairWorkspace> {
   const size = getComparisonSize(metadataA, metadataB, request.resolution)
+  const readback = request.readback ?? 'packed'
   const openedA = await openVideoInput(sourceA)
   let openedB: OpenVideoInput
   try {
@@ -258,8 +263,9 @@ async function createPairWorkspace(
         (m) =>
           m.avcKeyTimes && m.orderedRead && m.displayWidth === 3840 && m.displayHeight === 2160,
       )
-        ? createUhdScaler(request.frequentReadback, profile)
+        ? createUhdScaler(request.frequentReadback, profile, aligned && readback === 'packed')
         : null
+    const packed = scale?.packed ?? null
     return {
       clipA,
       clipB,
@@ -270,6 +276,7 @@ async function createPairWorkspace(
         metadataA.orderedRead,
         clipA,
         scale,
+        0,
         profile,
       ),
       b: createFrameReader(
@@ -279,8 +286,11 @@ async function createPairWorkspace(
         metadataB.orderedRead,
         clipB,
         scale,
+        packed ? size.height : 0,
         profile,
       ),
+      readback: aligned && scale ? readback : 'individual',
+      packed,
       width: size.width,
       height: size.height,
     }
@@ -298,6 +308,7 @@ function createFrameReader(
   orderedRead: boolean,
   clip: TimelineClip,
   scale: ReturnType<typeof createUhdScaler>,
+  y: number,
   profile?: TimelineDiffProfile,
 ): FrameReader {
   const sink = new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 })
@@ -305,7 +316,7 @@ function createFrameReader(
   return {
     input,
     track,
-    pixels: createTimelineFrameReader(scale ? scale(track, sink) : sink, sequentialEnd, profile),
+    pixels: createTimelineFrameReader(scale ? scale(track, sink, y) : sink, sequentialEnd, profile),
   }
 }
 
@@ -360,6 +371,84 @@ function makeScore(
   }
 }
 
+async function readPair(
+  { a, b, width, height, readback, packed }: PairWorkspace,
+  frameA: FrameRequest,
+  frameB: FrameRequest,
+  profile?: TimelineDiffProfile,
+) {
+  if (readback === 'individual') {
+    const results = await Promise.allSettled([a.pixels.read(frameA), b.pixels.read(frameB)])
+    const [left, right] = results
+    if (left.status === 'rejected') throw left.reason
+    if (right.status === 'rejected') throw right.reason
+    return [left.value, right.value] as const
+  }
+
+  const [left, right] = await Promise.allSettled([
+    a.pixels.prepare(frameA),
+    b.pixels.prepare(frameB),
+  ])
+  if (left.status === 'rejected') throw left.reason
+  if (right.status === 'rejected') throw right.reason
+  const leftFrame = left.value
+  const rightFrame = right.value
+  const packedA = packed !== null && leftFrame.canvas === packed.canvas
+  const packedB = packed !== null && rightFrame.canvas === packed.canvas
+  if (packed && (packedA || packedB) && packed.isContextLost()) {
+    const [aResult, bResult] = await Promise.allSettled([
+      a.pixels.readUnscaled(frameA),
+      b.pixels.readUnscaled(frameB),
+    ])
+    if (aResult.status === 'rejected') throw aResult.reason
+    if (bResult.status === 'rejected') throw bResult.reason
+    return [aResult.value, bResult.value] as const
+  }
+  if (packed && packedA && packedB) {
+    const start = profile ? performance.now() : 0
+    const { data } = packed.getImageData(0, 0, width, height * 2)
+    if (profile) {
+      profile.readbackMs += performance.now() - start
+      profile.readbacks++
+    }
+    const boundary = width * height * 4
+    return [
+      { data: data.subarray(0, boundary), opaque: true },
+      { data: data.subarray(boundary), opaque: true },
+    ] as const
+  }
+
+  return [
+    a.pixels.readPixels(leftFrame, 0, packedA ? height : undefined),
+    b.pixels.readPixels(rightFrame, packedB ? height : 0, packedB ? height : undefined),
+  ] as const
+}
+
+function validateSavedTail(
+  range: TimelineDiffRange | undefined,
+  times: number[],
+  firstIndex: number,
+  request: TimelineDiffRequest,
+): TimelineDiffRange | undefined {
+  if (!range || range.startIndex < firstIndex || !range.frames.length) return undefined
+  return range.frames.every((frame, i) => {
+    const index = range.startIndex + i
+    return (
+      frame.startTime === times[index] &&
+      frame.endTime === times[index + 1] &&
+      frame.status === 'compared' &&
+      frame.clipAId === request.clipsA[0]?.id &&
+      frame.clipBId === request.clipsB[0]?.id &&
+      frame.differenceRate !== null &&
+      Number.isFinite(frame.differenceRate) &&
+      frame.differenceRate >= 0 &&
+      frame.differenceRate <= 1
+    )
+  })
+    ? range
+    : undefined
+}
+
 async function analyze(
   message: Exclude<WorkerRequest, { type: 'cancel' }>,
   signal: AbortSignal,
@@ -380,7 +469,10 @@ async function analyze(
     : undefined
   const childProfiles: TimelineDiffProfile[] = []
   function stopTails() {
-    for (const tail of tails.splice(0)) tail.stop()
+    for (const [partition, tail] of tails.splice(0).entries()) {
+      tail.stop()
+      if (request.previewTail) post({ type: 'preview', jobId, partition, range: null })
+    }
   }
   const sources = new Map(request.sources.map((source) => [source.id, source]))
   const mediaIds = new Set([...request.clipsA, ...request.clipsB].map((clip) => clip.mediaId))
@@ -388,6 +480,8 @@ async function analyze(
   const resume = message.type === 'analyze' ? message.resume : undefined
   let resumable = !!resume
   let tailFrames = 0
+  let reusedFrames = 0
+  let savedTail: TimelineDiffRange | undefined
   let fallback: { reason: string; index: number } | undefined
   let completedFrames = 0
   let totalFrames = 0
@@ -454,6 +548,9 @@ async function analyze(
         ? planTimelineDiff(request, metadataByMediaId, eventTimes, firstIndex)
         : null
     resumable = plan !== null
+    savedTail = resumable
+      ? validateSavedTail(resume?.savedTail, eventTimes, firstIndex, request)
+      : undefined
     if (resume && !resumable) {
       throw new StaleResumeError('The frame timing changed. Run a new analysis.')
     }
@@ -461,14 +558,30 @@ async function analyze(
     if (profile) profile.metadataMs = performance.now() - metadataStart
     completedFrames = firstIndex
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
-    const split = plan?.split ?? null
-    const secondSplit = plan?.secondSplit
+    let split = plan?.split ?? null
+    const secondSplit = savedTail ? undefined : plan?.secondSplit
+    if (savedTail) {
+      // 後半の未解析部分だけを別Workerに渡せる最初の共通キーを探す。
+      const a = metadataByMediaId.get(request.clipsA[0].mediaId)?.avcKeyTimes
+      const b = metadataByMediaId.get(request.clipsB[0].mediaId)?.avcKeyTimes
+      split = null
+      const next = savedTail.startIndex + savedTail.frames.length
+      if (request.parallel && a && b && request.duration - eventTimes[next] >= 10) {
+        for (let index = next; index < totalFrames; index++) {
+          if (eventTimes[index] - eventTimes[next] > 1) break
+          if (a.has(eventTimes[index]) && b.has(eventTimes[index])) {
+            split = index
+            break
+          }
+        }
+      }
+    }
     const canSplit =
       split !== null &&
       firstIndex < split &&
       navigator.hardwareConcurrency >= (secondSplit === undefined ? 4 : 6) &&
       (memory === undefined || memory > 4)
-    if (message.type === 'analyze' && request.parallel && !canSplit) {
+    if (message.type === 'analyze' && request.parallel && !canSplit && !savedTail) {
       fallback = {
         reason: split === null ? 'ineligible' : firstIndex >= split ? 'past-split' : 'device',
         index: firstIndex,
@@ -476,6 +589,18 @@ async function analyze(
     }
     for (let index = firstIndex; index < endIndex; index++) {
       assertNotCancelled(jobId)
+      if (savedTail?.startIndex === index) {
+        await disposeWorkspace()
+        assertNotCancelled(jobId)
+        flushProgress()
+        reusedFrames = savedTail.frames.length
+        completedFrames = index + reusedFrames
+        batch = savedTail.frames
+        savedTail = undefined
+        flushProgress()
+        index = completedFrames - 1
+        continue
+      }
       if (tails.length && index === split) {
         await disposeWorkspace()
         flushProgress()
@@ -584,6 +709,7 @@ async function analyze(
                 metadataA,
                 metadataB,
                 request,
+                plan !== null || message.type === 'tail',
                 profile,
               )
             }
@@ -591,22 +717,17 @@ async function analyze(
             assertNotCancelled(jobId)
             // poolSize が1のため、両側を読み終えるまで反復を進めない。
             const frameStart = profile ? performance.now() : 0
-            const [resultA, resultB] = await Promise.allSettled([
-              workspace.a.pixels.read(frameA),
-              workspace.b.pixels.read(frameB),
-            ])
+            const [resultA, resultB] = await readPair(workspace, frameA, frameB, profile)
             if (profile) profile.frameWaitMs += performance.now() - frameStart
             assertNotCancelled(jobId)
-            if (resultA.status === 'rejected') throw resultA.reason
-            if (resultB.status === 'rejected') throw resultB.reason
             const compareStart = profile ? performance.now() : 0
             const differenceRate = calculatePixelDifferenceRate(
-              resultA.value.data,
-              resultB.value.data,
+              resultA.data,
+              resultB.data,
               workspace.width,
               workspace.height,
               request.colorThreshold,
-              resultA.value.opaque && resultB.value.opaque,
+              resultA.opaque && resultB.opaque,
             )
             if (profile) profile.compareMs += performance.now() - compareStart
             score = makeScore(
@@ -648,6 +769,7 @@ async function analyze(
       if (
         index === firstIndex &&
         canSplit &&
+        split !== null &&
         workspace &&
         metadataA &&
         score.status === 'compared'
@@ -658,7 +780,11 @@ async function analyze(
           const pair = workspace
           const valid = await Promise.all(
             starts.map((start) =>
-              canStartTail(pair, metadataA.frames[start].timestamp, secondSplit !== undefined),
+              canStartTail(
+                pair,
+                metadataA.frames[start].timestamp,
+                secondSplit !== undefined || savedTail !== undefined,
+              ),
             ),
           )
           assertNotCancelled(jobId)
@@ -676,6 +802,9 @@ async function analyze(
                     endIndex: starts[part + 1],
                   },
                   signal,
+                  request.previewTail
+                    ? (range) => post({ type: 'preview', jobId, partition: part, range })
+                    : undefined,
                 ),
               )
             }
@@ -700,6 +829,7 @@ async function analyze(
       splitIndex: split ?? undefined,
       secondSplitIndex: secondSplit,
       tailFrames,
+      reusedFrames,
       profile: profile ? [profile, ...childProfiles] : undefined,
       fallback,
       message: `Compared ${completedFrames} timeline intervals. Unavailable intervals remain marked in the lane.`,
@@ -711,6 +841,7 @@ async function analyze(
         jobId,
         status: 'partial',
         resumable,
+        savedTail: savedTail ?? (tails.length === 1 ? tails[0].savedRange : undefined),
         message: 'Analysis cancelled. Results cover the inspected portion only.',
       }
     } else if (error instanceof StaleResumeError) {

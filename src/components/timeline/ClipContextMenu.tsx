@@ -19,7 +19,7 @@ import {
  * Right-click context menu for timeline clips with common actions.
  * All options are FULLY FUNCTIONAL.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { useHistoryStore } from '../../stores/historyStore'
@@ -38,6 +38,7 @@ interface ClipContextMenuProps {
 
 export function ClipContextMenu({ x, y, clipId, trackId, onClose }: ClipContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const submenuRef = useRef<HTMLDivElement>(null)
   const [showSpeedSubmenu, setShowSpeedSubmenu] = useState(false)
   const [showReplaceSubmenu, setShowReplaceSubmenu] = useState(false)
   const { currentTime } = usePlaybackStore()
@@ -98,7 +99,7 @@ export function ClipContextMenu({ x, y, clipId, trackId, onClose }: ClipContextM
   }, [onClose])
 
   // Adjust position to keep menu on screen
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (menuRef.current) {
       const rect = menuRef.current.getBoundingClientRect()
       const viewportWidth = window.innerWidth
@@ -112,6 +113,18 @@ export function ClipContextMenu({ x, y, clipId, trackId, onClose }: ClipContextM
       }
     }
   }, [x, y])
+
+  useLayoutEffect(() => {
+    const submenu = submenuRef.current
+    const parent = submenu?.parentElement
+    if (!submenu || !parent) return
+    const anchor = parent.getBoundingClientRect()
+    const { width, height } = submenu.getBoundingClientRect()
+    const x = anchor.right + width <= window.innerWidth ? anchor.right : anchor.left - width
+    submenu.style.left = Math.max(0, Math.min(window.innerWidth - width, x)) - anchor.left + 'px'
+    submenu.style.top =
+      Math.max(0, Math.min(window.innerHeight - height, anchor.top)) - anchor.top + 'px'
+  }, [showReplaceSubmenu, showSpeedSubmenu])
 
   const handleAction = (action: () => void) => {
     action()
@@ -244,7 +257,10 @@ export function ClipContextMenu({ x, y, clipId, trackId, onClose }: ClipContextM
             {/* Replace Media Submenu */}
             {showReplaceSubmenu && !isLocked && (
               <ElevatedSurface asChild offset={1}>
-                <div className="ui-radius-md absolute left-full top-0 ml-1 min-w-[180px] max-h-[200px] overflow-y-auto border border-transparent py-1">
+                <div
+                  ref={submenuRef}
+                  className="ui-radius-md absolute left-full top-0 min-w-[180px] max-w-[280px] max-h-[200px] overflow-y-auto border border-transparent py-1"
+                >
                   {compatibleMedia.map((media) => (
                     <button
                       key={media.id}
@@ -306,7 +322,10 @@ export function ClipContextMenu({ x, y, clipId, trackId, onClose }: ClipContextM
           {/* Speed Submenu */}
           {showSpeedSubmenu && !isLocked && (
             <ElevatedSurface asChild offset={1}>
-              <div className="ui-radius-md absolute left-full top-0 ml-1 min-w-[140px] border border-transparent py-1">
+              <div
+                ref={submenuRef}
+                className="ui-radius-md absolute left-full top-0 min-w-[140px] border border-transparent py-1"
+              >
                 {speedOptions.map((opt) => (
                   <button
                     key={opt.value}

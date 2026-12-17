@@ -39,6 +39,9 @@ for WebGL categories and limitations.
 
 ## Playback and alignment
 
+Opening a video onto the timeline fits the clips through the latest endpoint in the visible width.
+You can zoom in or out after opening the video.
+
 Transport controls share one playback clock. Repeated `J` or `L` presses select 1×, 2×, 4×, then 8× in
 that direction. `Space` pauses/resumes without changing direction; `K` stops and restores 1× forward.
 Selecting a speed also selects forward playback. Reverse shuttle is silent because reverse audio is
@@ -94,13 +97,20 @@ the shared preview. Image clips are not supported by this video-frame analysis.
 At standard resolution, DualView automatically compares two sections in parallel when each track
 has one unedited H.264 video with matching frame times and a duration of at least 10 seconds.
 Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
-proceeds sequentially. Results for the second section appear after the first finishes,
-so progress can jump.
+proceeds sequentially. The lower band of the difference lane shows provisional highlights as
+the later section is processed. You can click them or use the previous/next controls to inspect them.
+Progress shows the confirmed portion from the start. Provisional marks may disappear when a job is
+cancelled or falls back to sequential analysis.
 
 `Cancel` keeps the continuous results from the start. With one unedited H.264 video per track
 and matching frame times at standard resolution, `Resume` appears when those results can be reused.
 Choose `Resume` to continue at the first unprocessed interval or `Analyze` to start over.
-You can change the area threshold before resuming. Reloading the page clears the results.
+Resume also reuses verified results from the later section when they still match. You can change
+the area threshold before resuming. Reloading the page clears the results.
+
+Changes to Pixel or Resolution can be staged while analysis results exist. Choose **Apply & Analyze**
+to use the new settings and analyze from the start, or **Discard** to keep the applied settings.
+When zoomed out, clicking a red mark seeks to a changed frame represented by that mark.
 
 | Setting                       | Meaning                                                                      |
 | ----------------------------- | ---------------------------------------------------------------------------- |
@@ -113,8 +123,8 @@ Transparent pixels are compared by visible color and opacity; hidden RGB differe
 transparent pixels do not count. Missing frames, A/B gaps, unsupported media, and decode errors are
 separate from “no difference.” The lane also distinguishes analyzed and not-yet-analyzed intervals.
 
-Results live only in the current browser session. Project, timeline, media, pixel-threshold, or
-resolution changes discard them. Changing only the area threshold updates highlights from existing
+Results live only in the current browser session. Project, timeline, and media changes discard them.
+Applying new Pixel or Resolution settings also discards them. Changing only the area threshold updates highlights from existing
 frame scores without decoding again.
 
 ### Current-frame regions

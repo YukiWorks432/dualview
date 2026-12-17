@@ -24,7 +24,7 @@ interface PlaybackStore {
   play: () => void
   pause: () => void
   togglePlay: () => void
-  seek: (time: number) => void
+  seek: (time: number, options?: { exact: boolean }) => void
   setSpeed: (speed: number) => void
   shuttleForward: () => void
   shuttleBackward: () => void
@@ -32,7 +32,7 @@ interface PlaybackStore {
   setVolume: (volume: number) => void
   toggleMute: () => void
   setExporting: (exporting: boolean) => void
-  stepFrame: (direction: 1 | -1) => void
+  stepFrame: (offset: number) => void
   getCurrentFrame: () => number
   snapTimeToFrame: (time: number) => number
   getEffectiveDuration: () => number
@@ -190,10 +190,12 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
 
     togglePlay: () => (get().isPlaying ? get().pause() : get().play()),
 
-    seek: (time) => {
+    seek: (time, options) => {
       if (!Number.isFinite(time)) return
       const state = get()
-      const currentTime = Math.max(0, Math.min(state.snapTimeToFrame(time), lastFrameTime()))
+      const currentTime = options?.exact
+        ? Math.max(0, Math.min(time, state.getEffectiveDuration()))
+        : Math.max(0, Math.min(state.snapTimeToFrame(time), lastFrameTime()))
       publish({
         currentTime,
         seekRevision: state.seekRevision + 1,
@@ -231,7 +233,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       if (isExporting) get().pause()
       set({ isExporting })
     },
-    stepFrame: (direction) => get().seek(get().currentTime + direction / frameRate()),
+    stepFrame: (offset) => get().seek((get().getCurrentFrame() + offset) / frameRate()),
     getCurrentFrame: () => Math.floor(get().currentTime * frameRate() + 0.000001),
     snapTimeToFrame: (time) => Math.round(time * frameRate()) / frameRate(),
     getEffectiveDuration: () => {

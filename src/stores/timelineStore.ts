@@ -72,6 +72,7 @@ interface TimelineStore {
   shuttleStop: () => void
 
   // Zoom controls
+  fitOnVideoPlacement: boolean
   setZoom: (zoom: number) => void
   zoomIn: () => void
   zoomOut: () => void
@@ -228,6 +229,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
   duration: 30,
   isPlaying: false,
   zoom: 1,
+  fitOnVideoPlacement: false,
   selectedClipId: null,
   selectedClipIds: [],
   playbackSpeed: 1,
@@ -411,7 +413,13 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
       t.id === trackId ? { ...t, clips: [...t.clips, clip] } : t,
     )
 
-    set({ tracks: updatedTracks })
+    const addedVideo =
+      updatedTracks.some((track) => track.id === trackId) &&
+      useMediaStore.getState().getFile(mediaId)?.type === 'video'
+    set((state) => ({
+      tracks: updatedTracks,
+      fitOnVideoPlacement: state.fitOnVideoPlacement || addedVideo,
+    }))
 
     return clip
   },
