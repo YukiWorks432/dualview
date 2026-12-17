@@ -31,6 +31,18 @@ export function browserProcessSample(table, rootPid) {
   return { processes, rssBytes: processes.reduce((sum, row) => sum + row.rssKiB * 1024, 0) }
 }
 
+export async function startChromiumMemorySampling(browser, phase) {
+  const session = await browser.newBrowserCDPSession()
+  try {
+    const { processInfo } = await session.send('SystemInfo.getProcessInfo')
+    const root = processInfo.find(({ type }) => type === 'browser')
+    if (!root) throw new Error('Dedicated Chromium process missing')
+    return startMemorySampling(root.id, phase, 2000)
+  } finally {
+    await session.detach()
+  }
+}
+
 export function startMemorySampling(rootPid, phase, intervalMs = 100) {
   const samples = []
   let stopped = false
@@ -40,9 +52,22 @@ export function startMemorySampling(rootPid, phase, intervalMs = 100) {
     const startedAt = performance.now()
     const sample = { startedAt, phase: phase() }
     try {
-      const { stdout } = await exec('ps', ['-e', '-o', 'pid=,ppid=,rss='], {
+      const [command, args] =
+        process.platform === 'win32'
+          ? [
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                'Get-CimInstance Win32_Process -Filter "Name LIKE \'%chrome%\'" | ForEach-Object { "{0} {1} {2}" -f $_.ProcessId,$_.ParentProcessId,[math]::Floor([double]$_.WorkingSetSize / 1024) }',
+              ],
+            ]
+          : ['ps', ['-e', '-o', 'pid=,ppid=,rss=']]
+      const { stdout } = await exec(command, args, {
         timeout: 3000,
         maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
       })
       Object.assign(sample, browserProcessSample(stdout, rootPid))
     } catch (error) {

@@ -63,6 +63,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
 function finish(video: TestVideo) {
@@ -75,6 +76,37 @@ function finish(video: TestVideo) {
 }
 
 describe('shared filmstrip lifetimes', () => {
+  it('yields to a preview seek but captures even when the preview keeps seeking', async () => {
+    vi.stubEnv('VITE_FILMSTRIP_SEEK_YIELD', '1')
+    const preview = { seeking: true }
+    Object.assign(document, { querySelectorAll: () => [preview] })
+    const result = extractFilmstrip('movie', 'blob:movie', 2)
+    const video = videos[0]
+    video.currentTime = -1
+    video.metadata()
+    await vi.advanceTimersByTimeAsync(32)
+    expect(video.currentTime).toBe(-1)
+    preview.seeking = false
+    await vi.advanceTimersByTimeAsync(16)
+    expect(video.currentTime).toBe(0)
+    video.frame()
+
+    preview.seeking = true
+    for (const [key, callback] of idle) {
+      idle.delete(key)
+      callback()
+    }
+    await vi.advanceTimersByTimeAsync(32)
+    expect(video.currentTime).toBe(0)
+    await vi.advanceTimersByTimeAsync(144)
+    expect(video.currentTime).toBe(1)
+    video.frame()
+    for (const [key, callback] of idle) {
+      idle.delete(key)
+      callback()
+    }
+    expect((await result)?.frames.map(({ time }) => time)).toEqual([0, 1])
+  })
   it('gives the next source its own extraction time and skips a cancelled waiting source', async () => {
     const first = extractFilmstrip('a', 'blob:a', 1)
     const removed = extractFilmstrip('b', 'blob:b', 1)

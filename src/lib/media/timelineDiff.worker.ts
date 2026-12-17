@@ -25,6 +25,7 @@ import {
   type TimelineDiffRequest,
   type TimelineDiffSource,
   type TimelineDiffWorkerResponse,
+  type TimelineDiffProfile,
 } from './timelineDiffParallel'
 import { createUhdScaler } from './timelineDiffScale'
 
@@ -233,6 +234,7 @@ async function createPairWorkspace(
   metadataA: SourceMetadata,
   metadataB: SourceMetadata,
   request: TimelineDiffRequest,
+  profile?: TimelineDiffProfile,
 ): Promise<PairWorkspace> {
   const size = getComparisonSize(metadataA, metadataB, request.resolution)
   const openedA = await openVideoInput(sourceA)
@@ -256,13 +258,29 @@ async function createPairWorkspace(
         (m) =>
           m.avcKeyTimes && m.orderedRead && m.displayWidth === 3840 && m.displayHeight === 2160,
       )
-        ? createUhdScaler()
+        ? createUhdScaler(request.frequentReadback, profile)
         : null
     return {
       clipA,
       clipB,
-      a: createFrameReader(openedA, size, sourceA.hasAlpha, metadataA.orderedRead, clipA, scale),
-      b: createFrameReader(openedB, size, sourceB.hasAlpha, metadataB.orderedRead, clipB, scale),
+      a: createFrameReader(
+        openedA,
+        size,
+        sourceA.hasAlpha,
+        metadataA.orderedRead,
+        clipA,
+        scale,
+        profile,
+      ),
+      b: createFrameReader(
+        openedB,
+        size,
+        sourceB.hasAlpha,
+        metadataB.orderedRead,
+        clipB,
+        scale,
+        profile,
+      ),
       width: size.width,
       height: size.height,
     }
@@ -280,18 +298,23 @@ function createFrameReader(
   orderedRead: boolean,
   clip: TimelineClip,
   scale: ReturnType<typeof createUhdScaler>,
+  profile?: TimelineDiffProfile,
 ): FrameReader {
   const sink = new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 })
   const sequentialEnd = orderedRead && !clip.reverse ? clip.outPoint : undefined
   return {
     input,
     track,
-    pixels: createTimelineFrameReader(scale ? scale(track, sink) : sink, sequentialEnd),
+    pixels: createTimelineFrameReader(scale ? scale(track, sink) : sink, sequentialEnd, profile),
   }
 }
 
 // コンテナのキー情報だけで先行デコード量を決めず、実際のパケットでも確認する。
-async function canStartTail(pair: PairWorkspace, timestamp: number): Promise<boolean> {
+async function canStartTail(
+  pair: PairWorkspace,
+  timestamp: number,
+  common = false,
+): Promise<boolean> {
   const keys = await Promise.all(
     [pair.a, pair.b].map(({ track }) =>
       new EncodedPacketSink(track).getKeyPacket(timestamp, { verifyKeyPackets: true }),
@@ -299,7 +322,9 @@ async function canStartTail(pair: PairWorkspace, timestamp: number): Promise<boo
   )
   return (
     keys.every((key) => key && key.timestamp <= timestamp && timestamp - key.timestamp <= 1) &&
-    keys.some((key) => key?.timestamp === timestamp)
+    (common
+      ? keys.every((key) => key?.timestamp === timestamp)
+      : keys.some((key) => key?.timestamp === timestamp))
   )
 }
 
@@ -340,7 +365,23 @@ async function analyze(
   signal: AbortSignal,
 ): Promise<void> {
   const { jobId, input: request } = message
-  let tail: ReturnType<typeof startTimelineDiffTail> | undefined
+  const tails: ReturnType<typeof startTimelineDiffTail>[] = []
+  const profile: TimelineDiffProfile | undefined = request.profile
+    ? {
+        metadataMs: 0,
+        frameWaitMs: 0,
+        scaleMs: 0,
+        scaledFrames: 0,
+        readbackMs: 0,
+        readbacks: 0,
+        compareMs: 0,
+        tailWaitMs: 0,
+      }
+    : undefined
+  const childProfiles: TimelineDiffProfile[] = []
+  function stopTails() {
+    for (const tail of tails.splice(0)) tail.stop()
+  }
   const sources = new Map(request.sources.map((source) => [source.id, source]))
   const mediaIds = new Set([...request.clipsA, ...request.clipsB].map((clip) => clip.mediaId))
   let workspace: PairWorkspace | null = null
@@ -384,6 +425,7 @@ async function analyze(
       throw new UnsupportedMediaError('Add video clips to both A and B tracks before analysis')
     }
 
+    const metadataStart = profile ? performance.now() : 0
     const scanList = [...mediaIds]
       .map((id) => sources.get(id))
       .filter((source): source is TimelineDiffSource => source !== undefined)
@@ -402,21 +444,29 @@ async function analyze(
           )
     totalFrames = Math.max(0, eventTimes.length - 1)
 
-    const plan =
-      message.type === 'analyze' ? planTimelineDiff(request, metadataByMediaId, eventTimes) : null
-    resumable = plan !== null
-    if (resume && (!plan || !matchesResumePoint(resume, eventTimes))) {
-      throw new StaleResumeError('The frame timing changed. Run a new analysis.')
-    }
     const firstIndex =
       message.type === 'tail' ? message.startIndex : (resume?.intervals.length ?? 0)
+    if (resume && !matchesResumePoint(resume, eventTimes)) {
+      throw new StaleResumeError('The frame timing changed. Run a new analysis.')
+    }
+    const plan =
+      message.type === 'analyze'
+        ? planTimelineDiff(request, metadataByMediaId, eventTimes, firstIndex)
+        : null
+    resumable = plan !== null
+    if (resume && !resumable) {
+      throw new StaleResumeError('The frame timing changed. Run a new analysis.')
+    }
+    const endIndex = message.type === 'tail' ? (message.endIndex ?? totalFrames) : totalFrames
+    if (profile) profile.metadataMs = performance.now() - metadataStart
     completedFrames = firstIndex
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
     const split = plan?.split ?? null
+    const secondSplit = plan?.secondSplit
     const canSplit =
       split !== null &&
       firstIndex < split &&
-      navigator.hardwareConcurrency >= 4 &&
+      navigator.hardwareConcurrency >= (secondSplit === undefined ? 4 : 6) &&
       (memory === undefined || memory > 4)
     if (message.type === 'analyze' && request.parallel && !canSplit) {
       fallback = {
@@ -424,25 +474,35 @@ async function analyze(
         index: firstIndex,
       }
     }
-    for (let index = firstIndex; index < totalFrames; index++) {
+    for (let index = firstIndex; index < endIndex; index++) {
       assertNotCancelled(jobId)
-      if (tail && index === split) {
+      if (tails.length && index === split) {
         await disposeWorkspace()
         flushProgress()
-        while (index < totalFrames) {
-          const frames = await tail.take()
+        for (const [part, tail] of tails.entries()) {
+          const limit = (part === 0 ? secondSplit : undefined) ?? totalFrames
+          while (index < limit) {
+            const waitStart = profile ? performance.now() : 0
+            const frames = await tail.take()
+            if (profile) profile.tailWaitMs += performance.now() - waitStart
+            assertNotCancelled(jobId)
+            if (frames.length === 0) break
+            tailFrames += frames.length
+            index += frames.length
+            completedFrames = index
+            batch = frames
+            flushProgress()
+          }
+          if (profile && index === limit) await tail.take()
           assertNotCancelled(jobId)
-          if (frames.length === 0) break
-          tailFrames += frames.length
-          index += frames.length
-          completedFrames = index
-          batch = frames
-          flushProgress()
+          if (tail.profile) childProfiles.push(...tail.profile)
+          if (index < limit) {
+            fallback = { reason: tail.failure ?? 'incomplete', index }
+            break
+          }
         }
-        if (index < totalFrames) fallback = { reason: tail.failure ?? 'incomplete', index }
-        tail.stop()
-        tail = undefined
-        if (index >= totalFrames) break
+        stopTails()
+        if (index >= endIndex) break
       }
       const startTime = eventTimes[index]
       const endTime = eventTimes[index + 1]
@@ -524,18 +584,22 @@ async function analyze(
                 metadataA,
                 metadataB,
                 request,
+                profile,
               )
             }
 
             assertNotCancelled(jobId)
             // poolSize が1のため、両側を読み終えるまで反復を進めない。
+            const frameStart = profile ? performance.now() : 0
             const [resultA, resultB] = await Promise.allSettled([
               workspace.a.pixels.read(frameA),
               workspace.b.pixels.read(frameB),
             ])
+            if (profile) profile.frameWaitMs += performance.now() - frameStart
             assertNotCancelled(jobId)
             if (resultA.status === 'rejected') throw resultA.reason
             if (resultB.status === 'rejected') throw resultB.reason
+            const compareStart = profile ? performance.now() : 0
             const differenceRate = calculatePixelDifferenceRate(
               resultA.value.data,
               resultB.value.data,
@@ -544,6 +608,7 @@ async function analyze(
               request.colorThreshold,
               resultA.value.opaque && resultB.value.opaque,
             )
+            if (profile) profile.compareMs += performance.now() - compareStart
             score = makeScore(
               startTime,
               endTime,
@@ -568,11 +633,10 @@ async function analyze(
         }
       }
 
-      if (tail && score.status !== 'compared') {
+      if (tails.length && score.status !== 'compared') {
         // 並列時の資源不足と素材固有の失敗を区別するため、単独で同じ区間を再試行する。
         fallback = { reason: 'parent-error', index }
-        tail.stop()
-        tail = undefined
+        stopTails()
         index--
         continue
       }
@@ -590,23 +654,36 @@ async function analyze(
       ) {
         flushProgress()
         try {
-          if (await canStartTail(workspace, metadataA.frames[split].timestamp)) {
-            assertNotCancelled(jobId)
-            tail = startTimelineDiffTail(
-              {
-                type: 'tail',
-                jobId,
-                input: request,
-                metadata: metadataByMediaId,
-                eventTimes,
-                startIndex: split,
-              },
-              signal,
-            )
+          const starts = secondSplit === undefined ? [split] : [split, secondSplit]
+          const pair = workspace
+          const valid = await Promise.all(
+            starts.map((start) =>
+              canStartTail(pair, metadataA.frames[start].timestamp, secondSplit !== undefined),
+            ),
+          )
+          assertNotCancelled(jobId)
+          if (valid.every(Boolean)) {
+            for (const [part, startIndex] of starts.entries()) {
+              tails.push(
+                startTimelineDiffTail(
+                  {
+                    type: 'tail',
+                    jobId,
+                    input: request,
+                    metadata: metadataByMediaId,
+                    eventTimes,
+                    startIndex,
+                    endIndex: starts[part + 1],
+                  },
+                  signal,
+                ),
+              )
+            }
           } else {
             fallback = { reason: 'keyframe', index }
           }
         } catch {
+          stopTails()
           assertNotCancelled(jobId)
           fallback = { reason: 'startup', index }
           // 子Workerを起動できない環境ではそのまま全編を走査する。
@@ -621,7 +698,9 @@ async function analyze(
       jobId,
       status: 'complete',
       splitIndex: split ?? undefined,
+      secondSplitIndex: secondSplit,
       tailFrames,
+      profile: profile ? [profile, ...childProfiles] : undefined,
       fallback,
       message: `Compared ${completedFrames} timeline intervals. Unavailable intervals remain marked in the lane.`,
     }
@@ -646,7 +725,7 @@ async function analyze(
       }
     }
   } finally {
-    tail?.stop()
+    stopTails()
     await disposeWorkspace()
     jobs.delete(jobId)
   }

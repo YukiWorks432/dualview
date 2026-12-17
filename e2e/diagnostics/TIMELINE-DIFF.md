@@ -56,7 +56,7 @@ node e2e/diagnostics/timeline-diff.mjs /path/to/avc-a.mp4 /path/to/avc-b.mp4 1.5
 - 対象は各トラックに先頭から等速・順方向で置いた未編集の不透明H.264動画1本ずつ。10秒以上でフレーム時刻がそろい、両方で順次取得を使える標準解析に限る。ブラウザーが報告する論理プロセッサ数が4未満、または報告された端末メモリーが4 GiB以下のときは単一Workerを使う。
 - 中央の3分の1にある共通キーフレームのうち、中央に最も近い位置を優先する。共通の候補がなければ、片側のキーフレームから最大1秒さかのぼってもう一方のデコードを始められる位置を選ぶ。両方のキーパケットを検証できたら後半を別のWorkerで処理する。先行デコードした分は結果に含めない。親は先頭の結果を通知してから後半を起動する。後半は評価値だけを返し、前半が完了するとまとめて表示する。このため進捗表示が途中で大きく進む場合がある。
 - 中止時には先頭から連続して確定した範囲を残す。起動失敗、比較エラー、前半終了後に後半の通知が5秒間届かない場合は、未確定の区間から単一Workerで続行する。
-- 同じページで中止した未編集のH.264動画各1本は、標準解析で両側のフレーム時刻がそろい、先頭から連続して比較できた場合に `Resume` で再開できる。再開には10秒以上の長さも並列処理も不要。ファイル、クリップ、プロジェクト、画素しきい値、解像度、総区間数、全確定区間の境界を確認する。面積しきい値の変更は再集計する。分割点以降からの再開は単一Workerで処理する。
+- 同じページで中止した未編集のH.264動画各1本は、標準解析で両側のフレーム時刻がそろい、先頭から連続して比較できた場合に `Resume` で再開できる。再開には10秒以上の長さも並列処理も不要。ファイル、クリップ、プロジェクト、画素しきい値、解像度、総区間数、全確定区間の境界を確認する。面積しきい値の変更は再集計する。分割点以降からの再開は既定では単一Workerで処理する。 `VITE_TIMELINE_DIFF_BALANCED_RESUME=1` を指定した計測用ビルドでは、未確定範囲が10秒以上ならその中央付近で分割候補を探す。短い場合は既定と同じ分割点を使う。
 
 ```bash
 VITE_PARALLEL_TIMELINE_DIFF=0 node e2e/diagnostics/timeline-diff.mjs /path/to/avc-a.mp4 /path/to/avc-b.mp4 300
@@ -77,6 +77,70 @@ TIMELINE_DIFF_BUILD=1 SEPARATE_SCALE=1 node e2e/diagnostics/timeline-diff.mjs /p
 どちらの方式でも `statuses.compared` が9,000、`highlighted` が60で、`sha256` が一致することを確認する。
 
 上記の80 Mbpsの例で各3 GiBに合わせるには、3か所の`80M`を`85.7M`に変更し、出力後に3,221,225,472バイトまでの残りをMP4の`free`ボックスで埋める。
+
+### 5分全編の診断を繰り返す
+
+各3 GiBの合成素材を使い、開発ガイドの製品ビルドを作成する。以下はPowerShellでの例。
+動画や結果のJSONは、Playwrightが試行ごとに作り直す `test-results/` の外に置く。例ではGit管理外の `large-video.local/` を使う。
+Windowsの負荷測定では環境に導入済みのCPU排他手順を使う。
+
+```powershell
+$env:TIMELINE_DIFF_BUILD = '1'
+$env:TIMELINE_DIFF_KNOWN = '1'
+$env:TIMELINE_DIFF_FRAMES = 'large-video.local/timeline-diff-baseline.json'
+node e2e/diagnostics/timeline-diff.mjs A.mp4 B.mp4 300 0 0 standard
+Remove-Item Env:TIMELINE_DIFF_FRAMES
+$env:TIMELINE_DIFF_REFERENCE = 'large-video.local/timeline-diff-baseline.json'
+```
+
+`TIMELINE_DIFF_KNOWN=1` はサイズと9,000区間の時刻、A/B、状態、全差分率を照合する。
+既知の60件は各5秒周期の2秒目、差分率12.5%。比較件数が同じでも差分位置がずれれば失敗する。
+`TIMELINE_DIFF_REFERENCE` には先に保存した結果JSONを渡す。上書きを防ぐため `TIMELINE_DIFF_FRAMES` は未作成のパスを使う。
+通常どおり並列化できる環境で既知素材を測る場合は、実際に後半が採用されたことも検証する。
+並列に対応しない端末では `VITE_PARALLEL_TIMELINE_DIFF=0` を使い、単一処理として比較する。
+
+基準測定と次の切り替えを一条件ずつ交互に比較する。各試行の値と中央値、範囲を残す。
+
+| 診断用の環境変数                    | 確認する内容                                                                                                                                                                                                                                                                     |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TIMELINE_DIFF_PROFILE=1`           | メタデータ、フレーム受け取り、縮小、画素読み出し、差分式、後半待ちの内訳をWorker単位で記録する。フレーム受け取りには縮小と画素読み出しの時間も含まれる。描画処理の完了待ちが読み出しに含まれる場合がある。並行区間の合計は経過時間と一致しないため、総時間の比較では無効にする。 |
+| `TIMELINE_DIFF_FREQUENT_READBACK=1` | 640×360の出力面の作成時に読み出しを優先する設定を指定する。中間の描画面と縮小順序は同じ。既定の製品設定は0。                                                                                                                                                                     |
+| `TIMELINE_DIFF_THREE_WAY=1`         | 未編集・不透明H.264の標準解析で共通キーから最大3区間を並列処理する。基準素材は3,000組ずつ。単独復帰や実際に3分割できなかった試行は失敗として記録する。                                                                                                                           |
+| `TIMELINE_DIFF_RESUME=6000`         | `TIMELINE_DIFF_REFERENCE` の先頭6,000区間を確定済みにして開始する。残り3,000区間を計測し、全結果を照合する。                                                                                                                                                                     |
+| `TIMELINE_DIFF_MEMORY=1`            | 専用ブラウザーと子プロセスを約2秒間隔で調べ、常駐メモリーの観測最大値を記録する。共有メモリーを含むため、過去のPSSと直接比較できない。                                                                                                                                           |
+
+中止後の再開を比較する場合は、同じ参考結果の先頭6,000区間から次の2条件を実行する。
+`TIMELINE_DIFF_BUILD`、`TIMELINE_DIFF_KNOWN`、`TIMELINE_DIFF_REFERENCE` は上記と同じ設定を使う。
+
+```powershell
+$env:TIMELINE_DIFF_RESUME = '6000'
+$env:TIMELINE_DIFF_WHOLE_RANGE_SPLIT = '1'
+node e2e/diagnostics/timeline-diff.mjs A.mp4 B.mp4 300 0 0 standard
+$env:TIMELINE_DIFF_WHOLE_RANGE_SPLIT = '0'
+node e2e/diagnostics/timeline-diff.mjs A.mp4 B.mp4 300 0 0 standard
+Remove-Item Env:TIMELINE_DIFF_RESUME, Env:TIMELINE_DIFF_WHOLE_RANGE_SPLIT
+```
+
+`1` は製品既定と同じ全編基準の分割で、すでに150秒の分割点を過ぎているため、残り3,000区間を単一Workerで処理する。
+`0` は未確定範囲の250秒付近で分け、後半1,500区間を採用する。初回の実行と、短い残りでの再開も同じ切り替えで回帰を確認する。
+
+製品画面の診断では、ファイル選択から両動画の最初のフレーム提示通知まで、最初の解析通知まで、Workerの完了通知と画面の完了表示までを個別に測る。
+ファイルを選んだ後に自動で始まる解析を使い、画面の診断でも既知の全区間を照合する。
+シークはタイムルーラーから行う。A/B両方でシーク要求を記録し、要求後に届く提示通知のメディア時刻が要求したフレームに合うことを確認する。物理画面への表示時刻は計測しない。
+
+```powershell
+node e2e/diagnostics/timeline-diff-ui.mjs A.mp4 B.mp4 idle
+node e2e/diagnostics/timeline-diff-ui.mjs A.mp4 B.mp4 on
+node e2e/diagnostics/timeline-diff-ui.mjs A.mp4 B.mp4 off
+```
+
+`idle` はフィルムストリップを表示したまま解析だけを行う。 `on` と `off` は最初に表示を切り替え、10回のシークと短時間の再生を行う。
+設定の差を画面で測る場合も `TIMELINE_DIFF_THREE_WAY` と `TIMELINE_DIFF_FREQUENT_READBACK` を切り替えられる。分割点・復帰理由が結果に残る。縮小の採用件数は `TIMELINE_DIFF_PROFILE=1` の試行で確認する。
+試行ごとにブラウザーを起動し、条件ごとに30回以上のシークを集める。解析やサムネイル抽出との重なりを確認して分布を比較する。
+各シークでは抽出用のシークとの重なりを記録し、JPEGが生成されたサムネイルについては素材ごとの要求時刻と取得時刻を照合する。
+抽出との競合が再現したら `VITE_FILMSTRIP_SEEK_YIELD=1` で別の製品ビルドを作成する。
+この診断候補は、表示用動画のシーク中に次のサムネイル用シークを最大150 ms遅らせる。
+既定ビルドでONとOFFを比べる試験と、候補ビルドでフィルムストリップをONにした試験を個別に扱い、採取枚数と終了時間も照合する。
 
 ### 描画面を分けた標準解析の計測
 

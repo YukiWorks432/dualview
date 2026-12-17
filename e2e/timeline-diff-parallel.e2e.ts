@@ -30,17 +30,24 @@ test('compares the frames across an AVC split exactly once, including after work
     'resume-after',
     'resume-last',
     'stale',
+    'long-serial',
+    'three-way',
+    'third-failure',
+    'resume-balanced',
   ] as const) {
+    const longer = ['long-serial', 'three-way', 'third-failure', 'resume-balanced'].includes(mode)
+    const duration = longer ? 30 : 10
+    const fixture = longer ? 'partition' : 'split'
     await page
       .locator('input')
       .setInputFiles(
         [mode === 'staggered' ? 'early-a' : 'a', 'b'].map((side) =>
-          path.join(process.cwd(), 'e2e', 'fixtures', `split-${side}.mp4`),
+          path.join(process.cwd(), 'e2e', 'fixtures', `${fixture}-${side}.mp4`),
         ),
       )
 
     const result = await page.evaluate(
-      async ({ mode, baseline }) => {
+      async ({ mode, baseline, duration }) => {
         const files = [...document.querySelector('input')!.files!]
         const sources = files.map((file, i) => ({
           file,
@@ -53,30 +60,33 @@ test('compares the frames across an AVC split exactly once, including after work
           trackId: 'track-' + id,
           mediaId: id,
           startTime: 0,
-          endTime: 10,
+          endTime: duration,
           inPoint: 0,
-          outPoint: 10,
+          outPoint: duration,
         }))
         const input = {
-          duration: 10,
+          duration,
           clipsA: [a],
           clipsB: [b],
           sources,
           colorThreshold: 0.1,
           resolution: 'standard',
-          parallel: mode !== 'serial',
+          parallel: mode !== 'serial' && mode !== 'long-serial',
+          diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
+          balanceResume: mode === 'resume-balanced',
         }
         const prefixes: Partial<Record<typeof mode, number>> = {
           'resume-before': 23,
           'resume-at': 50,
           'resume-after': 51,
           'resume-last': 99,
+          'resume-balanced': 180,
           stale: 49,
         }
         const prefix = prefixes[mode] ?? 0
         const resume = prefix
           ? {
-              totalFrames: 100,
+              totalFrames: duration * 10,
               intervals: baseline
                 .slice(0, prefix)
                 .map(({ startTime, endTime }) => ({ startTime, endTime })),
@@ -88,7 +98,7 @@ test('compares the frames across an AVC split exactly once, including after work
         const moduleUrl = new URL('/src/lib/media/timelineDiff.worker.ts', location.href)
         const script = `
         Object.defineProperties(navigator, {
-          hardwareConcurrency: { value: 4 }, deviceMemory: { value: ${mode === 'low-memory' ? 4 : 8} },
+          hardwareConcurrency: { value: 8 }, deviceMemory: { value: ${mode === 'low-memory' ? 4 : 8} },
         })
         if (${mode === 'cancel'}) {
           const post = self.postMessage.bind(self)
@@ -99,15 +109,13 @@ test('compares the frames across an AVC split exactly once, including after work
             }
           }
         }
+        let workers = 0
         self.Worker = class extends Worker {
           constructor(url, options) {
             postMessage({ type: 'split' })
-            const failed = ${mode === 'failure'}
+            const failed = ${mode === 'failure'} || (++workers === 2 && ${mode === 'third-failure'})
             const broken = new Blob(['throw new Error("worker unavailable")'], { type: 'text/javascript' })
             super(failed ? URL.createObjectURL(broken) : url, options)
-            this.addEventListener('message', ({data}) => {
-              if (data.type === 'progress') postMessage({ type: 'tailProgress' })
-            })
           }
         }
         import '${moduleUrl.href}'
@@ -117,7 +125,6 @@ test('compares the frames across an AVC split exactly once, including after work
         const worker = new Worker(url, { type: 'module' })
         const frames: TimelineDiffFrameScore[] = []
         let splits = 0
-        let tailProgress = false
         let finished: Extract<TimelineDiffWorkerResponse, { type: 'finished' }> | undefined
         try {
           await new Promise<void>((resolve, reject) => {
@@ -126,7 +133,6 @@ test('compares the frames across an AVC split exactly once, including after work
               if (data.type === 'ready')
                 worker.postMessage({ type: 'analyze', jobId: 'test', input, resume })
               if (data.type === 'split') splits++
-              if (data.type === 'tailProgress') tailProgress = true
               if (data.type === 'progress') frames.push(...data.frames)
               if (data.type === 'finished') {
                 finished = data
@@ -134,15 +140,16 @@ test('compares the frames across an AVC split exactly once, including after work
               }
             }
           })
-          return { frames, splits, tailProgress, finished, prefix }
+          return { frames, splits, finished, prefix }
         } finally {
           worker.terminate()
           URL.revokeObjectURL(url)
         }
       },
-      { mode, baseline },
+      { mode, baseline, duration },
     )
-    if (mode === 'serial') baseline = result.frames
+    const serial = mode === 'serial' || mode === 'long-serial'
+    if (serial) baseline = result.frames
     if (mode === 'cancel') {
       expect(result.finished).toMatchObject({ status: 'partial', resumable: true })
       expect(result.frames).toHaveLength(1)
@@ -153,19 +160,34 @@ test('compares the frames across an AVC split exactly once, including after work
       expect(result.frames).toEqual([])
       continue
     }
-    const usesTail = ['parallel', 'staggered', 'resume-before'].includes(mode)
+    const expectedTail = {
+      parallel: 50,
+      staggered: 50,
+      'resume-before': 50,
+      'three-way': 200,
+      'third-failure': 100,
+      'resume-balanced': 50,
+    }
     expect(result.finished, mode).toMatchObject({
       status: 'complete',
-      tailFrames: usesTail ? 50 : 0,
+      tailFrames: expectedTail[mode as keyof typeof expectedTail] ?? 0,
     })
-    expect(result.splits, mode).toBe(usesTail || mode === 'failure' ? 1 : 0)
-    expect(result.tailProgress, mode).toBe(usesTail)
+    if (mode === 'three-way' || mode === 'third-failure') {
+      expect(result.finished).toMatchObject({ splitIndex: 100, secondSplitIndex: 200 })
+      expect(result.splits).toBe(2)
+    }
+    if (mode === 'third-failure') {
+      expect(result.finished?.fallback).toEqual({ reason: 'worker-error', index: 200 })
+    }
+    if (mode === 'resume-balanced') {
+      expect(result.finished?.splitIndex).toBe(250)
+    }
     if (mode === 'failure')
       expect(result.finished?.fallback).toEqual({ reason: 'worker-error', index: 50 })
     if (mode === 'low-memory')
       expect(result.finished?.fallback).toEqual({ reason: 'device', index: 0 })
-    if (mode !== 'serial') expect(result.frames, mode).toEqual(baseline.slice(result.prefix))
-    expect(result.frames, mode).toHaveLength(100 - result.prefix)
+    if (!serial) expect(result.frames, mode).toEqual(baseline.slice(result.prefix))
+    expect(result.frames, mode).toHaveLength(duration * 10 - result.prefix)
     for (const [relative, frame] of result.frames.entries()) {
       const i = relative + result.prefix
       expect(frame.startTime).toBeCloseTo(i / 10, 6)
@@ -174,7 +196,11 @@ test('compares the frames across an AVC split exactly once, including after work
         status: 'compared',
         clipAId: 'a',
         clipBId: 'b',
-        differenceRate: i >= 49 && i <= 51 ? 1 : 0,
+        differenceRate: (
+          longer ? (i >= 99 && i <= 101) || (i >= 199 && i <= 201) : i >= 49 && i <= 51
+        )
+          ? 1
+          : 0,
       })
     }
   }
@@ -194,23 +220,25 @@ test('the 4K comparison path preserves the reference pixels, including thin line
   await page
     .locator('input')
     .setInputFiles(path.join(process.cwd(), 'e2e', 'fixtures', 'scale-uhd.mp4'))
-  const results = await page.evaluate(async () => {
-    const file = document.querySelector('input')!.files![0]
-    const worker = new Worker('/e2e/timeline-diff-scale.worker.ts', { type: 'module' })
-    try {
-      return await new Promise<{ time: number; equal: boolean; edge: number }[]>(
-        (resolve, reject) => {
-          worker.onmessage = ({ data }) =>
-            Array.isArray(data) ? resolve(data) : reject(new Error(data))
-          worker.onerror = (e) => reject(new Error(e.message))
-          worker.postMessage(file)
-        },
-      )
-    } finally {
-      worker.terminate()
-    }
-  })
-  expect(results.map((r) => r.time)).toEqual([0, 0.5, 1])
-  expect(results.map((r) => r.equal)).toEqual([true, true, true])
-  expect(results[1].edge).toBeLessThan(results[0].edge)
+  for (const frequent of [false, true]) {
+    const results = await page.evaluate(async (frequent) => {
+      const file = document.querySelector('input')!.files![0]
+      const worker = new Worker('/e2e/timeline-diff-scale.worker.ts', { type: 'module' })
+      try {
+        return await new Promise<{ time: number; equal: boolean; edge: number }[]>(
+          (resolve, reject) => {
+            worker.onmessage = ({ data }) =>
+              Array.isArray(data) ? resolve(data) : reject(new Error(data))
+            worker.onerror = (e) => reject(new Error(e.message))
+            worker.postMessage({ file, frequent })
+          },
+        )
+      } finally {
+        worker.terminate()
+      }
+    }, frequent)
+    expect(results.map((r) => r.time)).toEqual([0, 0.5, 1])
+    expect(results.map((r) => r.equal)).toEqual([true, true, true])
+    expect(results[1].edge).toBeLessThan(results[0].edge)
+  }
 })

@@ -8,16 +8,17 @@
 
 ## 素材と検証する動作
 
-| ファイル                                                 | 内容                                                              | 主な確認対象                                                            |
-| -------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `quality-high.webm` / `quality-low.webm`                 | NASA映像の同じ45フレームを異なるVP9設定で圧縮                     | 実映像の圧縮ノイズと既定しきい値                                        |
-| `pattern-quality-high.webm` / `pattern-quality-low.webm` | 128×72、8 fpsの`testsrc2`                                         | 細部のある合成映像の圧縮差                                              |
-| `long-quality-high.webm` / `long-quality-low.webm`       | 1280×720、24 fps、4秒の`testsrc2`。96フレーム区間                 | 長辺640画素への縮小、全解像度、解析中止、拡大・スクロール後の差分レーン |
-| `duration-75s-a.webm` / `duration-75s-b.webm`            | 128×72、24 fps、75秒、1,800フレーム。Bだけ30秒位置に白い1フレーム | 長い区間と低倍率表示でも単一フレームの強調が残ること                    |
-| `split-a.mp4` / `split-b.mp4`                            | 64×64、10 fps、10秒のH.264。Bの4.9〜5.2秒だけ白い3フレーム        | 5秒で分割したときの順序、欠落・重複、子Workerの起動失敗からの復帰       |
-| `split-early-a.mp4`                                      | `split-a.mp4`のキーフレーム間隔を49枚に変更                       | 4.9秒から先行デコードして5秒で分割した場合の差分、再開                  |
-| `scale-uhd.mp4`                                          | 3840×2160、2 fps、3フレーム。細線と右端の変化を含むカラーバー     | 640×360に縮小した全画素の一致                                           |
-| `playback-colors.webm` / `playback-colors.mov`           | 64×64、10 fps、4秒。2秒より前は赤、以降は青                       | シーク、クリップ境界、再読み込み後の実デコード画素と音声開始時刻        |
+| ファイル                                                 | 内容                                                               | 主な確認対象                                                            |
+| -------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `quality-high.webm` / `quality-low.webm`                 | NASA映像の同じ45フレームを異なるVP9設定で圧縮                      | 実映像の圧縮ノイズと既定しきい値                                        |
+| `pattern-quality-high.webm` / `pattern-quality-low.webm` | 128×72、8 fpsの`testsrc2`                                          | 細部のある合成映像の圧縮差                                              |
+| `long-quality-high.webm` / `long-quality-low.webm`       | 1280×720、24 fps、4秒の`testsrc2`。96フレーム区間                  | 長辺640画素への縮小、全解像度、解析中止、拡大・スクロール後の差分レーン |
+| `duration-75s-a.webm` / `duration-75s-b.webm`            | 128×72、24 fps、75秒、1,800フレーム。Bだけ30秒位置に白い1フレーム  | 長い区間と低倍率表示でも単一フレームの強調が残ること                    |
+| `split-a.mp4` / `split-b.mp4`                            | 64×64、10 fps、10秒のH.264。Bの4.9〜5.2秒だけ白い3フレーム         | 5秒で分割したときの順序、欠落・重複、子Workerの起動失敗からの復帰       |
+| `partition-a.mp4` / `partition-b.mp4`                    | 64×64、10 fps、30秒のH.264。Bの10秒と20秒の前後に各3フレームの差分 | 3区間の結果の順序と末尾Worker失敗時の復帰、残りの範囲での再分割         |
+| `split-early-a.mp4`                                      | `split-a.mp4`のキーフレーム間隔を49枚に変更                        | 4.9秒から先行デコードして5秒で分割した場合の差分、再開                  |
+| `scale-uhd.mp4`                                          | 3840×2160、2 fps、3フレーム。細線と右端の変化を含むカラーバー      | 640×360に縮小した全画素の一致                                           |
+| `playback-colors.webm` / `playback-colors.mov`           | 64×64、10 fps、4秒。2秒より前は赤、以降は青                        | シーク、クリップ境界、再読み込み後の実デコード画素と音声開始時刻        |
 
 `playback-colors.webm`には48 kHz・440 HzのモノラルOpus音声を含む。
 ProRes HQの`playback-colors.mov`は無音。ほかの小さな素材は、黒、白、1フレームだけの変化を合成したもの。
@@ -80,6 +81,19 @@ ffmpeg -f lavfi -i 'color=black:s=64x64:r=10:d=10' -an \
   -c:v libx264 -pix_fmt yuv420p -g 49 -sc_threshold 0 -bf 3 -threads 1 split-early-a.mp4
 ```
 
+3区間の試験では同じ設定で30秒の組を作る。Bだけ10秒と20秒をまたぐ3フレームずつを白くする。
+
+```bash
+for side in a b; do
+  filter=null
+  if [ "$side" = b ]; then
+    filter="drawbox=x=0:y=0:w=64:h=64:color=white:t=fill:enable='between(n,99,101)+between(n,199,201)'"
+  fi
+  ffmpeg -f lavfi -i 'color=black:s=64x64:r=10:d=30' -vf "$filter" -an \
+    -c:v libx264 -pix_fmt yuv420p -g 50 -sc_threshold 0 -bf 3 -threads 1 "partition-$side.mp4"
+done
+```
+
 ### 4Kの縮小
 
 ```bash
@@ -140,6 +154,8 @@ seeks, clip boundaries, and reloads. Other tiny fixtures are generated black, wh
 `split-a.mp4` and `split-b.mp4` are 64×64 H.264 clips at 10 fps. The three white frames in B span
 the 5-second keyframe. The test checks ordering and recovery when the nested worker fails.
 `split-early-a.mp4` moves A’s keyframe to 4.9 seconds to test decoding ahead of the split and resuming.
+
+`partition-a.mp4` and `partition-b.mp4` place three changed frames across each of the 10- and 20-second boundaries for three-way comparison and recovery.
 
 `scale-uhd.mp4` has three frames of 4K color bars with a thin outline and a change at the right edge.
 The test compares every RGBA value at 640×360 against Mediabunny’s CanvasSink.

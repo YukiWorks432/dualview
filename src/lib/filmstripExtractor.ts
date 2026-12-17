@@ -168,6 +168,7 @@ async function performExtraction(
     let isResolved = false
     let idleId: number | null = null
     let nextFrameTimeout: ReturnType<typeof setTimeout> | null = null
+    let seekYieldUntil: number | null = null
     let timeoutId: ReturnType<typeof setTimeout> | null = null
 
     // Cleanup function to properly release resources
@@ -216,6 +217,20 @@ async function performExtraction(
         return
       }
 
+      if (import.meta.env.VITE_FILMSTRIP_SEEK_YIELD === '1') {
+        const now = performance.now()
+        const seeking = Array.from(
+          document.querySelectorAll<HTMLVideoElement>('video[data-track]'),
+        ).some((preview) => preview.seeking)
+        if (seeking) {
+          seekYieldUntil ??= now + 150
+          if (now < seekYieldUntil) {
+            nextFrameTimeout = setTimeout(captureFrame, 16)
+            return
+          }
+        }
+        seekYieldUntil = null
+      }
       const time = frameTimes[currentFrame]
       video.currentTime = time
     }
