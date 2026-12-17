@@ -502,7 +502,7 @@ test('measures both resolutions on long high-resolution video and preserves lane
   await expect(areaThreshold).toHaveValue('0')
 
   const resolution = page.getByRole('button', { name: 'Analysis resolution', exact: true })
-  const analyze = page.getByRole('button', { name: 'Analyze', exact: true })
+  const apply = page.getByRole('button', { name: 'Apply & Analyze' })
   const timings: Record<'standard' | 'detailed', number> = { standard: 0, detailed: 0 }
 
   const standardStartedAt = Date.now()
@@ -515,11 +515,24 @@ test('measures both resolutions on long high-resolution video and preserves lane
   await resolution.click()
   await page.getByRole('menuitemradio', { name: 'Full', exact: true }).click()
   const detailedStartedAt = Date.now()
-  await analyze.click()
+  await page.evaluate(() => {
+    Reflect.set(window, '__appliedResolutions', [])
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message, options) {
+      if (message.type === 'analyze') {
+        Reflect.get(window, '__appliedResolutions').push(message.input.resolution)
+      }
+      post.call(this, message, options ?? [])
+    }
+  })
+  await apply.click()
   await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({
     timeout: 60_000,
   })
   timings.detailed = Date.now() - detailedStartedAt
+  expect(await page.evaluate(() => Reflect.get(window, '__appliedResolutions'))).toEqual([
+    'detailed',
+  ])
 
   console.log(
     `1280x720, 24 fps, 4 s (96 frames): standard=${timings.standard} ms; detailed=${timings.detailed} ms`,

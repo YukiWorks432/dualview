@@ -125,7 +125,7 @@ export function TimelineDiffControls() {
         >
           <Square className="h-3 w-3" /> Cancel
         </button>
-      ) : (
+      ) : !changed ? (
         <button
           onClick={startTimelineDiffAnalysis}
           disabled={!canAnalyze}
@@ -138,7 +138,7 @@ export function TimelineDiffControls() {
         >
           <Play className="h-3 w-3" /> Analyze
         </button>
-      )}
+      ) : null}
       <label
         className="flex items-center gap-1 text-text-muted"
         title="Pixel color threshold. Changes require analysis."
