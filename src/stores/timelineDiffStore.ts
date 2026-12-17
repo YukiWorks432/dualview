@@ -37,9 +37,7 @@ interface TimelineDiffStore {
   savedTail: TimelineDiffRange | undefined
 
   applySettings: (threshold: number, resolution: TimelineDiffResolution) => void
-  setColorThreshold: (threshold: number) => void
   setAreaThreshold: (threshold: number) => void
-  setResolution: (resolution: TimelineDiffResolution) => void
   beginAnalysis: (jobId: string, sourceFingerprint: string) => void
   resumeAnalysis: (jobId: string) => void
   appendFrames: (
@@ -108,16 +106,11 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
   savedTail: undefined,
 
   applySettings: (threshold, resolution) =>
-    set((state) =>
-      markSettingsStale(state, { colorThreshold: clampThreshold(threshold), resolution }),
-    ),
-
-  setColorThreshold: (threshold) =>
     set((state) => {
       const colorThreshold = clampThreshold(threshold)
-      return colorThreshold === state.colorThreshold
+      return colorThreshold === state.colorThreshold && resolution === state.resolution
         ? state
-        : markSettingsStale(state, { colorThreshold })
+        : markSettingsStale(state, { colorThreshold, resolution })
     }),
 
   setAreaThreshold: (threshold) =>
@@ -129,11 +122,6 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
         segments: buildTimelineDiffSegments(state.frames, areaThreshold),
       }
     }),
-
-  setResolution: (resolution) =>
-    set((state) =>
-      resolution === state.resolution ? state : markSettingsStale(state, { resolution }),
-    ),
 
   beginAnalysis: (jobId, sourceFingerprint) =>
     set({
@@ -167,7 +155,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
         ),
         completedFrames,
         totalFrames,
-        progress: totalFrames > 0 ? Math.min(100, (completedFrames / totalFrames) * 100) : 0,
+        progress:
+          totalFrames > 0 ? Math.min(99, Math.floor((completedFrames / totalFrames) * 100)) : 0,
       }
     }),
 

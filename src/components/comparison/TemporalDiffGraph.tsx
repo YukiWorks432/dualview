@@ -232,7 +232,7 @@ export function TemporalDiffGraph({ isVisible }: TemporalDiffGraphProps) {
         </div>
         <span className="text-xs text-text-muted" title={message ?? undefined}>
           {statusLabel(status)}
-          {status === 'analyzing' ? ' ' + progress.toFixed(0) + '%' : ''}
+          {status === 'analyzing' ? ' ' + progress + '% confirmed' : ''}
           {frames.length > 0 ? ' · ' + peakCount + ' highlighted intervals' : ''}
           {hasPreview ? ' · Confirmed intervals only' : ''}
         </span>

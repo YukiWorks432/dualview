@@ -14,7 +14,7 @@ async function uploadToTrack(
 }
 
 async function waitForAnalysisProgress(page: import('@playwright/test').Page) {
-  const status = page.getByText(/^Analyzing \d+%$/).first()
+  const status = page.getByText(/^Analyzing \d+% confirmed$/).first()
   await expect
     .poll(
       async () => {
@@ -436,6 +436,19 @@ test('preserves a one-frame highlight after analyzing a long low-zoom sequence',
       ),
     )
     .toBeCloseTo(30 + 1 / 48, 3)
+  const fps = await page.evaluate(
+    async () =>
+      (await import('/src/stores/timelineStore.ts')).useTimelineStore.getState().frameRate,
+  )
+  await page.keyboard.press('PageUp')
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import('/src/stores/playbackStore.ts')).usePlaybackStore.getState().currentTime,
+      ),
+    )
+    .toBeCloseTo(30 - 1 / fps, 3)
 })
 
 test('keeps the single changed source frame at its trimmed and retimed timeline position', async ({
@@ -660,7 +673,10 @@ test('fits both comparison tracks to the viewport when opening videos of differe
   await page.goto('/')
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()
   await uploadToTrack(page, 'Media A', 'difference-a.webm')
+  await page.getByRole('button', { name: 'Hide Timeline' }).click()
+  await expect(page.locator('[data-timeline-scroll]')).toHaveCount(0)
   await uploadToTrack(page, 'Media B', 'duration-75s-b.webm')
+  await page.getByRole('button', { name: 'Show Timeline' }).click()
   const viewport = page.locator('[data-timeline-scroll]')
   const longest = page.locator('[data-clip]').last()
   await expect(page.locator('[data-clip]')).toHaveCount(2)

@@ -32,7 +32,7 @@ interface PlaybackStore {
   setVolume: (volume: number) => void
   toggleMute: () => void
   setExporting: (exporting: boolean) => void
-  stepFrame: (direction: 1 | -1) => void
+  stepFrame: (offset: number) => void
   getCurrentFrame: () => number
   snapTimeToFrame: (time: number) => number
   getEffectiveDuration: () => number
@@ -233,7 +233,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       if (isExporting) get().pause()
       set({ isExporting })
     },
-    stepFrame: (direction) => get().seek(get().currentTime + direction / frameRate()),
+    stepFrame: (offset) => get().seek((get().getCurrentFrame() + offset) / frameRate()),
     getCurrentFrame: () => Math.floor(get().currentTime * frameRate() + 0.000001),
     snapTimeToFrame: (time) => Math.round(time * frameRate()) / frameRate(),
     getEffectiveDuration: () => {

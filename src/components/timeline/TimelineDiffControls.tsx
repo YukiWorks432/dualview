@@ -96,7 +96,7 @@ export function TimelineDiffControls() {
       <span className="font-medium text-text-secondary">A/B difference</span>
       <span className="text-text-muted" title={message ?? undefined}>
         {statusLabel(status)}
-        {status === 'analyzing' ? ` ${progress.toFixed(0)}%` : ''}
+        {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
       </span>
       {provisional.length > 0 && (
         <span

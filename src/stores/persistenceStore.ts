@@ -250,16 +250,17 @@ function resetProjectSession(prepared?: PreparedProject): void {
     projectSession.advance()
     useHistoryStore.getState().clear()
     useMediaStore.setState({ files: prepared?.files ?? [], selectedIds: [] })
-    useTimelineStore.setState(
-      prepared?.timeline ?? {
+    useTimelineStore.setState({
+      ...(prepared?.timeline ?? {
         ...JSON.parse(serializeTimelineState(useTimelineStore.getInitialState())),
         isPlaying: false,
         shuttleSpeed: 0,
         selectedClipId: null,
         selectedClipIds: [],
         clipboardClipId: null,
-      },
-    )
+      }),
+      fitOnVideoPlacement: false,
+    })
     useTimelineStore.getState().clearEditError()
     useKeyframeStore.setState({
       clipKeyframes: prepared?.keyframes ?? new Map(),

@@ -177,53 +177,56 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         context.fillRect(0, 0, pixelWidth, height)
       }
 
-      const firstFrame = needsFullDraw ? 0 : previous.frameCount
-      const pixelKinds = pixelKindsRef.current
-      for (let index = firstFrame; index < frames.length; index++) {
-        const frame = frames[index]
-        const range = mapTimelineDiffIntervalToRaster(
-          frame.startTime,
-          frame.endTime,
-          pixelsPerSecond,
-          width,
-          pixelWidth,
-        )
-        if (!range) continue
-
-        const value = frameRasterValue(frame, areaThreshold)
-        if (!mergeTimelineDiffRasterInterval(pixelKinds, range.startPixel, range.endPixel, value)) {
-          continue
-        }
-
+      function paintRange(
+        scores: TimelineDiffFrameScore[],
+        from: number,
+        options: { top: number; height: number; kinds: Uint8Array },
+      ) {
+        if (!context) return
+        const { top, kinds } = options
         context.globalAlpha = 0.95
-        let runStart = range.startPixel
-        let runValue = pixelKinds[runStart]
-        for (let pixel = range.startPixel + 1; pixel <= range.endPixel; pixel++) {
-          const nextValue = pixel < range.endPixel ? pixelKinds[pixel] : -1
-          if (nextValue === runValue) continue
-          context.fillStyle = RASTER_COLORS[runValue] ?? RASTER_COLORS[0]
-          context.fillRect(runStart, 0, pixel - runStart, height)
-          runStart = pixel
-          runValue = nextValue
-        }
-      }
-      context.globalAlpha = 1
+        for (let index = from; index < scores.length; index++) {
+          const frame = scores[index]
+          const range = mapTimelineDiffIntervalToRaster(
+            frame.startTime,
+            frame.endTime,
+            pixelsPerSecond,
+            width,
+            pixelWidth,
+          )
+          if (
+            !range ||
+            !mergeTimelineDiffRasterInterval(
+              kinds,
+              range.startPixel,
+              range.endPixel,
+              frameRasterValue(frame, areaThreshold),
+            )
+          )
+            continue
 
+          let runStart = range.startPixel
+          let runValue = kinds[runStart]
+          for (let pixel = range.startPixel + 1; pixel <= range.endPixel; pixel++) {
+            const nextValue = pixel < range.endPixel ? kinds[pixel] : -1
+            if (nextValue === runValue) continue
+            context.fillStyle = RASTER_COLORS[runValue] ?? RASTER_COLORS[0]
+            context.fillRect(runStart, top, pixel - runStart, options.height)
+            runStart = pixel
+            runValue = nextValue
+          }
+        }
+        context.globalAlpha = 1
+      }
+
+      paintRange(frames, needsFullDraw ? 0 : previous.frameCount, {
+        top: 0,
+        height,
+        kinds: pixelKindsRef.current,
+      })
       // 暫定範囲は下の帯に描き、上の確定済み領域と区別する。
-      for (const frame of provisional) {
-        const range = mapTimelineDiffIntervalToRaster(
-          frame.startTime,
-          frame.endTime,
-          pixelsPerSecond,
-          width,
-          pixelWidth,
-        )
-        if (!range) continue
-        const kind = frameRasterValue(frame, areaThreshold)
-        if (!mergeTimelineDiffRasterInterval(pixelKinds, range.startPixel, range.endPixel, kind))
-          continue
-        context.fillStyle = RASTER_COLORS[kind]
-        context.fillRect(range.startPixel, 24, range.endPixel - range.startPixel, 10)
+      if (provisional.length) {
+        paintRange(provisional, 0, { top: 24, height: 10, kinds: new Uint8Array(pixelWidth) })
       }
 
       if (needsFullDraw && frames.length === 0 && provisional.length === 0) {

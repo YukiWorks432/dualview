@@ -8,8 +8,8 @@ import { startChromiumMemorySampling } from './process-memory.mjs'
 import { validateKnownComparison } from './timeline-diff-known.mjs'
 
 const [a, b, mode = 'on'] = process.argv.slice(2)
-if (!a || !b || !['on', 'off', 'idle'].includes(mode)) {
-  throw new Error('Usage: node e2e/diagnostics/timeline-diff-ui.mjs A B [on|off|idle]')
+if (!a || !b || !['on', 'off', 'idle', 'review'].includes(mode)) {
+  throw new Error('Usage: node e2e/diagnostics/timeline-diff-ui.mjs A B [on|off|idle|review]')
 }
 const known = process.env.TIMELINE_DIFF_KNOWN === '1'
 const workerOptions = {
@@ -147,7 +147,12 @@ try {
     document.addEventListener(
       'pointerdown',
       (event) => {
-        if (!event.target.closest('[data-time-ruler]')) return
+        if (
+          !event.target.closest(
+            '[data-time-ruler],canvas[aria-label^="Read-only A/B difference lane"]',
+          )
+        )
+          return
         state.seekStart = performance.now()
         state.requests = {}
       },
@@ -231,9 +236,52 @@ try {
     }
   }
   const firstPair = await readPair(null)
+  let tailReview = null
+  if (mode === 'review') {
+    if (!known) throw new Error('Review requires the known 3 GiB fixtures')
+    const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
+    const point = await lane.evaluate((canvas) => {
+      const viewport = canvas.closest('[data-timeline-scroll]')
+      const width = Number.parseFloat(canvas.parentElement.style.width)
+      const x = ((152 + 0.5 / 30) * width) / 300
+      viewport.scrollLeft = x - viewport.clientWidth / 2
+      const bounds = canvas.getBoundingClientRect()
+      return {
+        x: bounds.left + (width / 300 < 20 ? Math.floor(x) + 0.1 : x),
+        y: bounds.top + 27,
+      }
+    })
+    await page.mouse.move(point.x, point.y)
+    const ready = await page.waitForFunction(
+      () => {
+        const lane = document.querySelector('canvas[aria-label^="Read-only A/B difference lane"]')
+        if (!/152\.000–152\.033s.*12\.50%/.test(lane?.title ?? '')) return null
+        return {
+          time: performance.now(),
+          provisional: lane.title.includes('Provisional'),
+        }
+      },
+      null,
+      { timeout: 180_000 },
+    )
+    const observed = await ready.jsonValue()
+    await ready.dispose()
+    await page.mouse.click(point.x, point.y)
+    const pair = await readPair(152)
+    const diagnosis = await page.evaluate(() => window.comparisonDiagnostic)
+    tailReview = {
+      provisional: observed.provisional,
+      selectableMs: observed.time - diagnosis.analysisStarted,
+      presentedAfterClickMs: pair.time - diagnosis.seekStart,
+      mediaTimes: pair.mediaTimes,
+    }
+    if (pair.mediaTimes.some((time) => Math.abs(time - 152) > 0.001)) {
+      throw new Error('The selected interval did not present the known changed frame')
+    }
+  }
   const seeks = []
   const targets = [7, 151, 296, 8, 152, 294, 9, 153, 297, 10]
-  for (const position of mode === 'idle' ? [] : targets) {
+  for (const position of mode === 'idle' || mode === 'review' ? [] : targets) {
     const second = (position * firstPair.duration) / 300
     const point = await page.locator('[data-time-ruler]').evaluate((ruler, position) => {
       const viewport = ruler.closest('[data-timeline-scroll]')
@@ -282,7 +330,7 @@ try {
       ),
     )
   }
-  const playback = mode === 'idle' ? null : await samplePlayback(page)
+  const playback = mode === 'idle' || mode === 'review' ? null : await samplePlayback(page)
   const complete = await page.waitForFunction(
     () => window.comparisonDiagnostic.completionVisible,
     null,
@@ -333,6 +381,7 @@ try {
       sizes,
       seeks,
       playback,
+      tailReview,
       errors,
       ...workerOptions,
       firstPairPresentedMs: firstPair.time - state.loadStart,

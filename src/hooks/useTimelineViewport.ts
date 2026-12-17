@@ -7,21 +7,28 @@ import { useTimelineStore } from '../stores/timelineStore'
 import { useKeyboardShortcuts } from './useKeyboardShortcuts'
 
 export function useTimelineViewport(containerRef: RefObject<HTMLDivElement | null>) {
-  const videoPlacementRevision = useTimelineStore((state) => state.videoPlacementRevision)
-  const fitRevision = useRef(videoPlacementRevision)
+  const fitOnVideoPlacement = useTimelineStore((state) => state.fitOnVideoPlacement)
   useLayoutEffect(() => {
     const el = containerRef.current
-    if (fitRevision.current === videoPlacementRevision || !el?.clientWidth) return
-    const state = useTimelineStore.getState()
-    const end = state.tracks.reduce(
-      (latest, track) => track.clips.reduce((max, clip) => Math.max(max, clip.endTime), latest),
-      0,
-    )
-    if (end <= 0) return
-    fitRevision.current = videoPlacementRevision
-    state.setZoom(Math.floor(el.clientWidth) / (50 * end))
-    el.scrollLeft = 0
-  }, [containerRef, videoPlacementRevision])
+    if (!fitOnVideoPlacement || !el) return
+    const fit = () => {
+      const state = useTimelineStore.getState()
+      if (!state.fitOnVideoPlacement || !el.clientWidth) return
+      const end = state.tracks.reduce(
+        (latest, track) => track.clips.reduce((max, clip) => Math.max(max, clip.endTime), latest),
+        0,
+      )
+      useTimelineStore.setState({ fitOnVideoPlacement: false })
+      if (end <= 0) return
+      state.setZoom(el.clientWidth / (50 * end))
+      el.scrollLeft = 0
+    }
+    fit()
+    if (!useTimelineStore.getState().fitOnVideoPlacement) return
+    const observer = new ResizeObserver(fit)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [containerRef, fitOnVideoPlacement])
   const [view, setView] = useState({ left: 0, width: 1000, top: 0 })
   const [scrubbing, setScrubbing] = useState(false)
   const [hand, setHand] = useState(false)
