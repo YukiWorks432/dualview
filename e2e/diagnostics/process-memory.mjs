@@ -31,6 +31,18 @@ export function browserProcessSample(table, rootPid) {
   return { processes, rssBytes: processes.reduce((sum, row) => sum + row.rssKiB * 1024, 0) }
 }
 
+export async function startChromiumMemorySampling(browser, phase) {
+  const session = await browser.newBrowserCDPSession()
+  try {
+    const { processInfo } = await session.send('SystemInfo.getProcessInfo')
+    const root = processInfo.find(({ type }) => type === 'browser')
+    if (!root) throw new Error('Dedicated Chromium process missing')
+    return startMemorySampling(root.id, phase, 2000)
+  } finally {
+    await session.detach()
+  }
+}
+
 export function startMemorySampling(rootPid, phase, intervalMs = 100) {
   const samples = []
   let stopped = false

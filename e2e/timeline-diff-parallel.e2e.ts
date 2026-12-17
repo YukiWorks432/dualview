@@ -73,6 +73,7 @@ test('compares the frames across an AVC split exactly once, including after work
           resolution: 'standard',
           parallel: mode !== 'serial' && mode !== 'long-serial',
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
+          balanceResume: mode === 'resume-balanced',
         }
         const prefixes: Partial<Record<typeof mode, number>> = {
           'resume-before': 23,

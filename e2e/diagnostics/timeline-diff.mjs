@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { chromium } from '@playwright/test'
 import { createServer, preview } from 'vite'
 
-import { startMemorySampling } from './process-memory.mjs'
+import { startChromiumMemorySampling } from './process-memory.mjs'
 import { validateKnownComparison } from './timeline-diff-known.mjs'
 
 const [fileA, fileB, seconds = '10', startA = '0', startB = startA, resolution = 'standard'] =
@@ -71,17 +71,14 @@ const server = production
   ? await preview({ preview: options })
   : await createServer({ server: options })
 let browser
-let browserServer
 let memory
 try {
   if (!production) await server.listen()
-  browserServer = await chromium.launchServer({
+  browser = await chromium.launch({
     executablePath: process.env.BROWSER_EXECUTABLE_PATH,
     args: ['--mute-audio'],
   })
-  browser = await chromium.connect(browserServer.wsEndpoint())
-  if (memoryEnabled)
-    memory = startMemorySampling(browserServer.process().pid, () => 'comparison', 2000)
+  if (memoryEnabled) memory = await startChromiumMemorySampling(browser, () => 'comparison')
   const page = await browser.newPage()
   await page.route('**/benchmark.html', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<input type="file" multiple>' }),
@@ -127,7 +124,7 @@ try {
         separateScale,
         profile,
         diagnosticThreeWay,
-        diagnosticWholeRangeSplit,
+        balanceResume: !diagnosticWholeRangeSplit,
         frequentReadback,
         duration,
         clipsA: [a],
@@ -152,21 +149,22 @@ try {
       count(VideoDecoder.prototype, 'decode')
       count(OffscreenCanvasRenderingContext2D.prototype, 'getImageData')
       const post = self.postMessage.bind(self)
-      let tail
+      const tails = new Map()
       self.Worker = class extends Worker {
         constructor(...args) {
           super(...args)
           this.addEventListener('message', ({ data }) => {
-            if (data.counts) tail = data.counts
+            if (data.counts) tails.set(this, data.counts)
           })
         }
       }
-      self.postMessage = message => post({ ...message, counts: {
-        workers: tail ? 2 : 1,
-        configure: counts.configure + (tail?.configure ?? 0),
-        decode: counts.decode + (tail?.decode ?? 0),
-        getImageData: counts.getImageData + (tail?.getImageData ?? 0),
-      } })
+      self.postMessage = message => {
+        const total = { workers: 1, ...counts }
+        for (const tail of tails.values()) {
+          for (const key of Object.keys(total)) total[key] += tail[key]
+        }
+        post({ ...message, counts: total })
+      }
       import '${moduleUrl.href}'
       post({ type: 'ready' })
     `,
@@ -253,6 +251,7 @@ try {
     !prefixCount &&
     (counts.fallback ||
       counts.splitIndex !== (diagnosticThreeWay ? 3000 : 4500) ||
+      (diagnosticThreeWay && counts.secondSplitIndex !== 6000) ||
       counts.tailFrames !== (diagnosticThreeWay ? 6000 : 4500))
       ? ['Expected parallel path did not complete']
       : []),
@@ -294,6 +293,5 @@ try {
 } finally {
   await memory?.stop()
   await browser?.close()
-  await browserServer?.close()
   await server.close()
 }

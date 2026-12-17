@@ -49,6 +49,20 @@ function example() {
   return { input, metadata, eventTimes, a, b }
 }
 
+function fiveMinuteExample(period: number) {
+  const { input, metadata, a, b } = example()
+  input.duration = 300
+  for (const clip of [...input.clipsA, ...input.clipsB]) {
+    clip.outPoint = clip.endTime = 300
+  }
+  const times = Array.from({ length: 9001 }, (_, index) => index / 30)
+  for (const track of [a, b]) {
+    track.frames = times.slice(0, -1).map((timestamp) => ({ timestamp, duration: 1 / 30 }))
+    track.avcKeyTimes = new Set(times.filter((_, i) => i % (track === a ? 150 : period) === 0))
+  }
+  return { input, metadata, times, b }
+}
+
 describe('timeline difference partitioning', () => {
   it('selects the common keyframe closest to the middle, preserving the original time grid', () => {
     const { input, metadata, eventTimes } = example()
@@ -76,31 +90,15 @@ describe('timeline difference partitioning', () => {
   ])(
     'plans a five-minute 30 fps comparison with keyframes every 150 and %i frames',
     (period, expected) => {
-      const { input, metadata, a, b } = example()
-      input.duration = 300
-      for (const clip of [...input.clipsA, ...input.clipsB]) {
-        clip.outPoint = clip.endTime = 300
-      }
-      const times = Array.from({ length: 9001 }, (_, index) => index / 30)
-      for (const track of [a, b]) {
-        track.frames = times.slice(0, -1).map((timestamp) => ({ timestamp, duration: 1 / 30 }))
-        track.avcKeyTimes = new Set(times.filter((_, i) => i % (track === a ? 150 : period) === 0))
-      }
+      const { input, metadata, times } = fiveMinuteExample(period)
       expect(planTimelineDiff(input, metadata, times)?.split).toBe(expected)
     },
   )
 
   it('balances the unchecked suffix and keeps original interval indices', () => {
-    const { input, metadata, a, b } = example()
-    input.duration = 300
-    const times = Array.from({ length: 9001 }, (_, i) => i / 30)
-    for (const clip of [...input.clipsA, ...input.clipsB]) {
-      clip.outPoint = clip.endTime = 300
-    }
-    for (const source of [a, b]) {
-      source.frames = times.slice(0, -1).map((timestamp) => ({ timestamp, duration: 1 / 30 }))
-      source.avcKeyTimes = new Set(times.filter((_, i) => i % 150 === 0))
-    }
+    const { input, metadata, times, b } = fiveMinuteExample(150)
+    expect(planTimelineDiff(input, metadata, times, 6000)).toEqual({ split: 4500 })
+    input.balanceResume = true
     expect(planTimelineDiff(input, metadata, times, 3000)).toEqual({ split: 6000 })
     expect(planTimelineDiff(input, metadata, times, 6000)).toEqual({ split: 7500 })
     expect(planTimelineDiff(input, metadata, times, 8701)?.split).toBeLessThan(8701)

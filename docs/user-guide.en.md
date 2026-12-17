@@ -99,9 +99,7 @@ so progress can jump.
 
 `Cancel` keeps the continuous results from the start. With one unedited H.264 video per track
 and matching frame times at standard resolution, `Resume` appears when those results can be reused.
-Choose `Resume` to continue at the first unprocessed interval. If enough work remains, the app tries
-to split the remaining range near its midpoint when the device and clips qualify.
-Choose `Analyze` to start over.
+Choose `Resume` to continue at the first unprocessed interval or `Analyze` to start over.
 You can change the area threshold before resuming. Reloading the page clears the results.
 
 | Setting                       | Meaning                                                                      |

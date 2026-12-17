@@ -13,7 +13,7 @@ export interface TimelineDiffRequest {
   separateScale?: boolean
   frequentReadback?: boolean
   diagnosticThreeWay?: boolean
-  diagnosticWholeRangeSplit?: boolean
+  balanceResume?: boolean
   profile?: boolean
   duration: number
   clipsA: TimelineClip[]
@@ -112,8 +112,7 @@ export function planTimelineDiff(
 
   // 素材の欠落、可変フレームレート、時刻ずれは従来の連続走査へ戻す。
   const step = duration / count
-  const rangeStart =
-    !request.diagnosticWholeRangeSplit && duration - times[firstIndex] >= 10 ? firstIndex : 0
+  const rangeStart = request.balanceResume && duration - times[firstIndex] >= 10 ? firstIndex : 0
   const remaining = count - rangeStart
   const middle = rangeStart + remaining / 2
   const triple = request.diagnosticThreeWay && firstIndex === 0 && duration >= 30
