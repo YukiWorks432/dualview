@@ -8,6 +8,7 @@ import { useSyncedZoom } from '../../hooks/useSyncedZoom'
 import { isPlainShortcut } from '../../lib/keyboardShortcuts'
 import { SUPPORTED_MEDIA_ACCEPT } from '../../lib/media/fileTypes'
 import type { VideoFrameElement, VisualFrameElement } from '../../lib/media/frameSource'
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { cn } from '../../lib/utils'
 import { useMediaStore } from '../../stores/mediaStore'
 import { usePlaybackStore } from '../../stores/playbackStore'
@@ -30,6 +31,7 @@ interface VideoBounds {
  * Based on: https://gist.github.com/CodeMyUI/34f82e50cde3c10fbf09e37a6fbf2fa5
  */
 export function SliderComparison() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('Slider')
   const containerRef = useRef<HTMLDivElement>(null)
   const videoARef = useRef<VideoFrameElement>(null)
   const videoBRef = useRef<VideoFrameElement>(null)

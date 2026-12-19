@@ -2,6 +2,7 @@ import { ChevronDown, FileSearch, Equal, ArrowUpDown } from 'lucide-react'
 import { useState, useEffect } from 'react'
 
 import { getPrimaryAudioTrackMetadata } from '../../lib/media/audio'
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { cn } from '../../lib/utils'
 import { useMediaStore } from '../../stores/mediaStore'
 import { useTimelineStore } from '../../stores/timelineStore'
@@ -185,6 +186,8 @@ function ComparisonRow({ label, valueA, valueB, unit }: ComparisonRowProps) {
 }
 
 export function MetadataComparison() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1')
+    countPlaybackRender('MetadataComparison')
   const [isExpanded, setIsExpanded] = useState(false)
   const [metadataA, setMetadataA] = useState<ExtendedMetadata | null>(null)
   const [metadataB, setMetadataB] = useState<ExtendedMetadata | null>(null)

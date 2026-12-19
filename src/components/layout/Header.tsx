@@ -10,6 +10,7 @@ import {
   Undo2,
 } from 'lucide-react'
 
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { useHistoryStore } from '../../stores/historyStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { ButtonWithIcon, IconButton } from '../ui'
@@ -24,6 +25,7 @@ interface HeaderProps {
 }
 
 export function Header({ onExport, onShowShortcuts, onToggleSidebar }: HeaderProps) {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('Header')
   const { isPlaying, togglePlay } = useTimelineStore()
   const { undo, redo, canUndo, canRedo } = useHistoryStore()
 

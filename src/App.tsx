@@ -16,6 +16,7 @@ import { useTimelineDiffLifecycle } from './hooks/useTimelineDiff'
 import { isSupportedMediaFile } from './lib/media/fileTypes'
 import { captureMediaImport } from './lib/media/importRequest'
 import { captureDroppedHandles } from './lib/media/localReference'
+import { countPlaybackRender } from './lib/playbackRenderDiagnostic'
 import { captureCanvasScreenshot, downloadBlob } from './lib/screenshotExport'
 import { useHistoryStore } from './stores/historyStore'
 import { isMediaImportCurrent, useMediaStore } from './stores/mediaStore'
@@ -29,6 +30,7 @@ const ExportDialog = lazy(() =>
 )
 
 export default function App() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('App')
   useTimelineDiffLifecycle()
   useEffect(() => {
     window.addEventListener('drop', captureDroppedHandles, true)

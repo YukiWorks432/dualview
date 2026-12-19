@@ -7,6 +7,7 @@ import {
   primaryComparisonModes,
   secondaryComparisonModes,
 } from '../../config/comparisonModes'
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { useProjectStore } from '../../stores/projectStore'
 import { Button } from '../ui/button'
 import {
@@ -32,6 +33,8 @@ import { ElevatedSurface } from '../ui/surface'
 import { TooltipContent, TooltipRoot, TooltipTrigger } from '../ui/tooltip'
 
 export function ComparisonModePicker() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1')
+    countPlaybackRender('ComparisonModePicker')
   const { comparisonMode, setComparisonMode } = useProjectStore()
   const currentMode = getComparisonModeDefinition(comparisonMode)
   const CurrentModeIcon = currentMode.icon

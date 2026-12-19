@@ -37,6 +37,7 @@ import { useTimelineDrag, useTimelineTrim } from '../../hooks/useTimelineDrag'
 import { useTimelineKeys } from '../../hooks/useTimelineKeys'
 import { useTimelineViewport } from '../../hooks/useTimelineViewport'
 import { MEDIA_DRAG_TYPE, type MediaDragData } from '../../lib/media/dragData'
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { formatTime, cn } from '../../lib/utils'
 import { useHistoryStore } from '../../stores/historyStore'
 import { useMediaStore } from '../../stores/mediaStore'
@@ -50,6 +51,7 @@ import { TimelineDiffControls } from './TimelineDiffControls'
 import { TimelineDiffLane } from './TimelineDiffLane'
 
 export function Timeline() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('Timeline')
   const containerRef = useRef<HTMLDivElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
   const viewport = useTimelineViewport(containerRef)

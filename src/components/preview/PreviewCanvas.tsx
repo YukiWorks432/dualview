@@ -1,6 +1,7 @@
 import { Suspense, forwardRef, lazy, useImperativeHandle, useRef } from 'react'
 
 import { captureVisualContainer } from '../../lib/media/capture'
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { useProjectStore } from '../../stores/projectStore'
 import { BlendModes } from '../comparison/BlendModes'
 import { FlickerComparison } from '../comparison/FlickerComparison'
@@ -68,6 +69,8 @@ function ComparisonLoadingFallback() {
 
 export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>(
   function PreviewCanvas({ canvasRef, isTimelineVisible = true }, ref) {
+    if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1')
+      countPlaybackRender('PreviewCanvas')
     const { comparisonMode } = useProjectStore()
     const containerRef = useRef<HTMLDivElement>(null)
     const exportCanvasRef = useRef<HTMLCanvasElement>(null)
