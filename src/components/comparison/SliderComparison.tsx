@@ -505,7 +505,7 @@ export function SliderComparison() {
                   )}
                   {!mediaA && (
                     <span className="text-xs text-muted-foreground/40 block mt-2">
-                      Video, Image, or Audio
+                      Video or Image
                     </span>
                   )}
                 </div>
@@ -584,7 +584,7 @@ export function SliderComparison() {
                   )}
                   {!mediaB && (
                     <span className="text-xs text-muted-foreground/40 block mt-2">
-                      Video, Image, or Audio
+                      Video or Image
                     </span>
                   )}
                 </div>

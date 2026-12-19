@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 
 import { Header } from './components/layout/Header'
 import { Sidebar } from './components/layout/Sidebar'
@@ -13,12 +13,10 @@ import { getComparisonModeByKeyboardCode } from './config/comparisonModes'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { useKeyboardShortcutsHelp } from './hooks/useKeyboardShortcutsHelp'
 import { useTimelineDiffLifecycle } from './hooks/useTimelineDiff'
-import { isSupportedMediaFile } from './lib/media/fileTypes'
-import { captureMediaImport } from './lib/media/importRequest'
+import { importLocalFiles } from './lib/media/importLocalFiles'
 import { captureDroppedHandles } from './lib/media/localReference'
 import { captureCanvasScreenshot, downloadBlob } from './lib/screenshotExport'
 import { useHistoryStore } from './stores/historyStore'
-import { isMediaImportCurrent, useMediaStore } from './stores/mediaStore'
 import { usePersistenceStore } from './stores/persistenceStore'
 import { usePlaybackStore } from './stores/playbackStore'
 import { useProjectStore } from './stores/projectStore'
@@ -76,8 +74,6 @@ export default function App() {
     duration,
   } = useTimelineStore()
   const { togglePlay, seek, currentTime, isPlaying, stepFrame } = usePlaybackStore()
-  const { addFile } = useMediaStore()
-  const { addClip } = useTimelineStore()
   const {
     toggleMetrics,
     setComparisonMode,
@@ -266,43 +262,17 @@ export default function App() {
   })
 
   // Global drag and drop
-  const handleDrop = useCallback(
-    async (e: React.DragEvent) => {
-      e.preventDefault()
-      const request = captureMediaImport()
-      const files = e.dataTransfer.files
-
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-        if (isSupportedMediaFile(file)) {
-          const mediaFile = await addFile(file, request)
-          if (!isMediaImportCurrent(mediaFile, request)) return
-
-          // Auto-add to timeline (respecting accepted types)
-          const currentTracks = useTimelineStore.getState().tracks
-          const trackA = currentTracks.find((t) => t.type === 'a')
-          const trackB = currentTracks.find((t) => t.type === 'b')
-
-          if (
-            i === 0 &&
-            trackA &&
-            trackA.clips.length === 0 &&
-            trackA.acceptedTypes.includes(mediaFile.type)
-          ) {
-            addClip(trackA.id, mediaFile.id, 0, mediaFile.duration || 10)
-          } else if (
-            i === 1 &&
-            trackB &&
-            trackB.clips.length === 0 &&
-            trackB.acceptedTypes.includes(mediaFile.type)
-          ) {
-            addClip(trackB.id, mediaFile.id, 0, mediaFile.duration || 10)
-          }
-        }
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault()
+    await importLocalFiles(e.dataTransfer.files, (media, index) => {
+      if (index > 1) return
+      const { tracks, addClip } = useTimelineStore.getState()
+      const track = tracks.find((item) => item.type === (index === 0 ? 'a' : 'b'))
+      if (track && track.clips.length === 0 && track.acceptedTypes.includes(media.type)) {
+        addClip(track.id, media.id, 0, media.duration || 10)
       }
-    },
-    [addFile, addClip],
-  )
+    })
+  }
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault()

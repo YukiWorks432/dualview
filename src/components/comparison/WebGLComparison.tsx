@@ -39,7 +39,7 @@ import {
   type VideoFrameElement,
   type VisualFrameElement,
 } from '../../lib/media/frameSource'
-import { captureMediaImport } from '../../lib/media/importRequest'
+import { importLocalFiles } from '../../lib/media/importLocalFiles'
 import {
   generatePDFReport,
   downloadBlob,
@@ -48,7 +48,7 @@ import {
 import { getComparisonModeInfo } from '../../lib/webgl/comparison-shaders'
 import { computeMetricsFromWebGLCanvas } from '../../lib/webgl/metricsComputation'
 import { WebGLComparisonRenderer } from '../../lib/webgl/WebGLComparisonRenderer'
-import { isMediaImportCurrent, useMediaStore } from '../../stores/mediaStore'
+import { useMediaStore } from '../../stores/mediaStore'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useProjectStore } from '../../stores/projectStore'
 import { useTimelineStore } from '../../stores/timelineStore'
@@ -136,7 +136,6 @@ export function WebGLComparison() {
     clearROI,
     toggleROIControls,
   } = useProjectStore()
-  const { addFile } = useMediaStore()
   const { tracks, addClip } = useTimelineStore()
   // Subscribe to files to trigger re-renders when files are added/updated
   const mediaFiles = useMediaStore((state) => state.files)
@@ -829,24 +828,12 @@ export function WebGLComparison() {
     async (files: FileList | null, targetTrack: 'a' | 'b') => {
       if (!files || files.length === 0) return
 
-      const request = captureMediaImport()
-      const file = files[0]
-      try {
-        const mediaFile = await addFile(file, request)
-        if (!isMediaImportCurrent(mediaFile, request)) return
-        // Get fresh track references from the store to avoid stale closures
-        const currentTracks = useTimelineStore.getState().tracks
-        const track = currentTracks.find((t) => t.type === targetTrack)
-
-        if (track) {
-          const duration = mediaFile.duration || 10
-          addClip(track.id, mediaFile.id, 0, duration)
-        }
-      } catch (error) {
-        console.error('Failed to upload media:', error)
-      }
+      await importLocalFiles([files[0]], (media) => {
+        const track = useTimelineStore.getState().tracks.find((item) => item.type === targetTrack)
+        if (track) addClip(track.id, media.id, 0, media.duration || 10)
+      })
     },
-    [addFile, addClip],
+    [addClip],
   )
 
   // Trigger file input
