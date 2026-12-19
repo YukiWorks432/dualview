@@ -14,6 +14,7 @@ interface PlaybackStore {
   playbackDirection: 1 | -1
   isShuttling: boolean
   seekRevision: number
+  onFrameGrid: boolean
   volume: number
   isMuted: boolean
   previousVolume: number
@@ -120,6 +121,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       isPlaying,
       _lastUpdateTime: isPlaying ? now : null,
       seekRevision: state.seekRevision + (wrapped ? 1 : 0),
+      onFrameGrid: !isPlaying,
     })
     if (wrapped) notifySeek()
     notifyUpdate()
@@ -151,6 +153,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
     playbackDirection: 1,
     isShuttling: false,
     seekRevision: 0,
+    onFrameGrid: true,
     volume: 1,
     isMuted: false,
     previousVolume: 1,
@@ -173,7 +176,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       } else if (state.playbackDirection < 0 && state.currentTime <= 0) {
         state.seek(lastFrameTime())
       }
-      publish({ isPlaying: true, _lastUpdateTime: performance.now() })
+      publish({ isPlaying: true, onFrameGrid: false, _lastUpdateTime: performance.now() })
       notifyUpdate()
       if (get()._animationFrameId === null) {
         set({ _animationFrameId: requestAnimationFrame(updatePlayback) })
@@ -199,6 +202,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       publish({
         currentTime,
         seekRevision: state.seekRevision + 1,
+        onFrameGrid: !options?.exact,
         _lastUpdateTime: state.isPlaying ? performance.now() : null,
       })
       notifySeek()

@@ -215,9 +215,10 @@ export function useDifferenceRegions({
       return
     }
 
+    const { onFrameGrid } = usePlaybackStore.getState()
     if (
-      !isPausedVisualFrameReady(sourceA, clipA, analysisTime) ||
-      !isPausedVisualFrameReady(sourceB, clipB, analysisTime)
+      !isPausedVisualFrameReady(sourceA, clipA, analysisTime, onFrameGrid) ||
+      !isPausedVisualFrameReady(sourceB, clipB, analysisTime, onFrameGrid)
     ) {
       setRuntime({
         status: 'syncing',

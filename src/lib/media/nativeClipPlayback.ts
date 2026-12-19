@@ -8,6 +8,7 @@ import { alignVideoFrameTime } from './timelineFrameRate'
 
 export interface ClipPlaybackState {
   currentTime: number
+  onFrameGrid: boolean
   isPlaying: boolean
   playbackSpeed: number
   playbackDirection: 1 | -1
@@ -45,17 +46,18 @@ export function syncNativeClipPlayback(
   // instead, also covering positive rates outside the browser's supported range.
   if (!state.isPlaying || direction < 0 || rate < 0.0625 || rate > 16) {
     if (!video.paused) video.pause()
-    const target = state.isPlaying
-      ? mediaTime
-      : Math.min(
-          clip.outPoint,
-          alignVideoFrameTime(
-            mediaTime,
-            Number(video.dataset.frameRate),
-            Number(video.dataset.frameTimeResolution),
-            Number(video.dataset.firstFrameTime ?? 0),
-          ),
-        )
+    const target =
+      state.isPlaying || !state.onFrameGrid
+        ? mediaTime
+        : Math.min(
+            clip.outPoint,
+            alignVideoFrameTime(
+              mediaTime,
+              Number(video.dataset.frameRate),
+              Number(video.dataset.frameTimeResolution),
+              Number(video.dataset.firstFrameTime ?? 0),
+            ),
+          )
     seekNativeVideoTo(video, target, forceSeek)
     return
   }

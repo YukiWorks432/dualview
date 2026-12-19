@@ -320,8 +320,12 @@ export function WebGLComparison() {
     const clipB = flipAB ? activeClipA : activeClipB
     if (
       !playback.isPlaying &&
-      ((clipA && (!sourceA || !isPausedVisualFrameReady(sourceA, clipA, playback.currentTime))) ||
-        (clipB && (!sourceB || !isPausedVisualFrameReady(sourceB, clipB, playback.currentTime))))
+      ((clipA &&
+        (!sourceA ||
+          !isPausedVisualFrameReady(sourceA, clipA, playback.currentTime, playback.onFrameGrid))) ||
+        (clipB &&
+          (!sourceB ||
+            !isPausedVisualFrameReady(sourceB, clipB, playback.currentTime, playback.onFrameGrid))))
     ) {
       renderer.clear()
       return

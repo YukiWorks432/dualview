@@ -188,3 +188,9 @@ ffmpeg -f lavfi -i 'testsrc2=size=64x64:rate=24:duration=0.25' \
   -c:v libx264 -threads:v 1 -c:a aac \
   -movflags frag_keyframe+delay_moov+default_base_moof -video_track_timescale 24000 delayed-24fps.mp4
 ```
+
+`exact-30fps.mp4` は、29.97 fpsの `quality-high.webm` と混在させる30 fps素材です。
+
+```bash
+ffmpeg -f lavfi -i 'testsrc2=size=64x64:rate=30:duration=0.5' -an   -c:v libx264 -threads:v 1 -video_track_timescale 90000 -movflags +faststart exact-30fps.mp4
+```

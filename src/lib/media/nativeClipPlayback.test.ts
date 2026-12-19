@@ -14,6 +14,7 @@ const clip: TimelineClip = {
   speed: 2,
 }
 const state: ClipPlaybackState = {
+  onFrameGrid: false,
   currentTime: 3,
   isPlaying: false,
   playbackSpeed: 1,

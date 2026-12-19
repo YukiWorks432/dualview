@@ -28,8 +28,9 @@ export function getTimelineFrameRate(
   return frameRate || DEFAULT_FRAME_RATE
 }
 
-// A frame can begin inside its nominal timeline cell because of its start
-// phase or the container's timestamp grid. Keep the playhead on that grid.
+// Use the source frame whose nominal cell contains the playhead. Clamp the
+// decoder request inside that cell even when container timestamps round across
+// the playhead (for example, 29.97 fps against a 30 fps timeline).
 export function alignVideoFrameTime(
   time: number,
   frameRate?: number,
@@ -37,13 +38,15 @@ export function alignVideoFrameTime(
   firstFrameTime = 0,
 ) {
   if (!frameRate || !timeResolution || timeResolution <= 2 * frameRate) return time
-  const boundary = Math.round(time * frameRate) / frameRate
-  if (Math.abs(boundary - time) > 0.000001) return time
+  const sourceFrame = Math.floor(time * frameRate + 0.000001)
   const phase = Math.max(
     0,
     firstFrameTime - Math.floor(firstFrameTime * frameRate + 0.000001) / frameRate,
   )
-  const timestamp = Math.ceil((boundary + phase) * timeResolution - 0.000001) / timeResolution
-  // Some native decoders truncate the seek value to whole microseconds.
-  return timestamp > time + 0.000000001 ? timestamp + 0.000002 : time
+  const start =
+    Math.ceil((sourceFrame / frameRate + phase) * timeResolution - 0.000001) / timeResolution
+  const end =
+    Math.floor(((sourceFrame + 1) / frameRate + phase) * timeResolution + 0.000001) / timeResolution
+  // Stay clear of a boundary the native decoder might truncate to microseconds.
+  return time < start - 0.000000001 ? start + 0.000002 : Math.min(time, end - 0.000002)
 }

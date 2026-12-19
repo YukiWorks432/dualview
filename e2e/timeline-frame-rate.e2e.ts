@@ -77,6 +77,31 @@ test('10 fpsと24 fpsを混在させても24 fpsの全フレームを通る', as
   }
 })
 
+test('30 fpsと29.97 fpsの比較で遅い素材の丸められたフレームも順に表示する', async ({ page }) => {
+  await observePresentedFrames(page)
+  await openTimeline(page)
+  await upload(page, 'Media A', 'exact-30fps.mp4')
+  await upload(page, 'Media B', 'quality-high.webm')
+  await page.locator('[data-timeline-panel]').focus()
+  const video = page.locator('video[data-track="b"]')
+  const readTimestamp = async () => {
+    const presented = await video.getAttribute('data-presented-time')
+    return presented === null ? null : Math.round(Number(presented) * 1000)
+  }
+
+  for (const [frame, timestamp] of [0, 0, 33, 67, 100, 133, 167].entries()) {
+    if (frame > 0) await page.keyboard.press('PageDown')
+    expect(await playbackTime(page)).toBeCloseTo(frame / 30, 8)
+    await expect.poll(readTimestamp).toBe(timestamp)
+  }
+
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    usePlaybackStore.getState().seek(0.1, { exact: true })
+  })
+  await expect.poll(readTimestamp).toBe(100)
+})
+
 test('映像の先頭が音声より10 ms遅れる24 fpsの動画を最後までコマ送りできる', async ({ page }) => {
   await observePresentedFrames(page)
   await openTimeline(page)

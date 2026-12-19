@@ -54,18 +54,21 @@ export function isPausedVisualFrameReady(
   source: VisualFrameElement,
   clip: TimelineClip,
   timelineTime: number,
+  onFrameGrid: boolean,
 ): boolean {
   const mediaTime = calculateMediaTime(timelineTime, clip)
   if (mediaTime === null) return false
-  const expectedMediaTime = Math.min(
-    clip.outPoint,
-    alignVideoFrameTime(
-      mediaTime,
-      Number(source.dataset.frameRate),
-      Number(source.dataset.frameTimeResolution),
-      Number(source.dataset.firstFrameTime ?? 0),
-    ),
-  )
+  const expectedMediaTime = onFrameGrid
+    ? Math.min(
+        clip.outPoint,
+        alignVideoFrameTime(
+          mediaTime,
+          Number(source.dataset.frameRate),
+          Number(source.dataset.frameTimeResolution),
+          Number(source.dataset.firstFrameTime ?? 0),
+        ),
+      )
+    : mediaTime
 
   // 提示通知を使わないプレビューは、デコード済みの素材・クリップ・時刻を確認する。
   if (source instanceof HTMLVideoElement && source.dataset.framePresentedSupported !== 'true') {

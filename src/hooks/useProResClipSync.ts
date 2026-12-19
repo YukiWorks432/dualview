@@ -21,7 +21,8 @@ export function useProResClipSync(
     let input: Input | null = null
     let sink: CanvasSink | null = null
     let rendering = false
-    let queuedRequest: { timelineTime: number; generation: number } | null = null
+    let queuedRequest: { timelineTime: number; generation: number; onFrameGrid: boolean } | null =
+      null
     const requestGate = new LatestRequestGate()
     let requestGeneration = requestGate.begin()
 
@@ -60,15 +61,17 @@ export function useProResClipSync(
             continue
           }
 
-          const requestedMediaTime = Math.min(
-            clip.outPoint,
-            alignVideoFrameTime(
-              mediaTime,
-              media.frameRate,
-              media.frameTimeResolution,
-              media.firstFrameTime,
-            ),
-          )
+          const requestedMediaTime = request.onFrameGrid
+            ? Math.min(
+                clip.outPoint,
+                alignVideoFrameTime(
+                  mediaTime,
+                  media.frameRate,
+                  media.frameTimeResolution,
+                  media.firstFrameTime,
+                ),
+              )
+            : mediaTime
           const frame = await sink.getCanvas(requestedMediaTime)
           if (disposed || !frame || !requestGate.isCurrent(request.generation)) continue
 
@@ -134,14 +137,19 @@ export function useProResClipSync(
         requestGeneration = requestGate.begin()
       }
 
-      if (!usePlaybackStore.getState().isPlaying) {
+      const { isPlaying, onFrameGrid } = usePlaybackStore.getState()
+      if (!isPlaying) {
         clearFrame()
       }
 
       const canvas = canvasRef.current
       if (canvas) canvas.dataset.frameSeekGeneration = String(requestGeneration)
 
-      queuedRequest = { timelineTime, generation: requestGeneration }
+      queuedRequest = {
+        timelineTime,
+        generation: requestGeneration,
+        onFrameGrid: !isPlaying && onFrameGrid,
+      }
       void renderQueuedFrame()
     }
 
