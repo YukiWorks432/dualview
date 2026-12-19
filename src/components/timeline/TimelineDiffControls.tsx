@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 
 import {
   cancelTimelineDiffAnalysis,
+  canRestoreTimelineDiffSettings,
   resumeTimelineDiffAnalysis,
   startTimelineDiffAnalysis,
 } from '../../hooks/useTimelineDiff'
@@ -57,6 +58,7 @@ export function TimelineDiffControls() {
   const colorThreshold = currentDraft?.color ?? activeColor
   const resolution = currentDraft?.resolution ?? activeResolution
   const changed = colorThreshold !== activeColor || resolution !== activeResolution
+  const willRestore = changed && canRestoreTimelineDiffSettings(colorThreshold, resolution)
   const updateDraft = (color: number, resolution: TimelineDiffResolution) => {
     if (fingerprint) setDraft({ fingerprint, color, resolution })
     else useTimelineDiffStore.getState().applySettings(color, resolution)
@@ -141,7 +143,7 @@ export function TimelineDiffControls() {
       ) : null}
       <label
         className="flex items-center gap-1 text-text-muted"
-        title="Pixel color threshold. Changes require analysis."
+        title="Pixel color threshold. Apply to analyze or restore a matching result."
       >
         Pixel{' '}
         <Slider
@@ -173,7 +175,7 @@ export function TimelineDiffControls() {
       </label>
       <label
         className="flex items-center gap-1 text-text-muted"
-        title="Resolution changes require analysis."
+        title="Apply the resolution to analyze or restore a matching result."
       >
         Resolution
         <Select
@@ -200,10 +202,10 @@ export function TimelineDiffControls() {
             onClick={() => {
               setDraft(null)
               useTimelineDiffStore.getState().applySettings(colorThreshold, resolution)
-              startTimelineDiffAnalysis()
+              if (!willRestore) startTimelineDiffAnalysis()
             }}
           >
-            Apply &amp; Analyze
+            {willRestore ? 'Apply & Restore' : 'Apply & Analyze'}
           </button>
           <button
             type="button"

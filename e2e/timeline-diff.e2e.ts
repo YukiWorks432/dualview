@@ -678,6 +678,11 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
   await apply.click()
   await expect(resume).toHaveCount(0)
   await expect(complete).toBeVisible()
+  await pixel.press('ArrowLeft')
+  await page.getByRole('button', { name: 'Apply & Restore' }).click()
+  await expect(resume).toBeVisible()
+  await resume.click()
+  await expect(complete).toBeVisible()
   await seed()
   await page.evaluate(async () => {
     const { useMediaStore: media } = await import('/src/stores/mediaStore.ts')
@@ -714,4 +719,77 @@ test('fits both comparison tracks to the viewport when opening videos of differe
       return frame && clip ? Math.abs(frame.x + frame.width - clip.x - clip.width) : 100
     })
     .toBeLessThan(3)
+})
+
+test('編集と解像度を戻すと解析を実行せず結果を復元する', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'long-quality-high.webm')
+  await uploadToTrack(page, 'Media B', 'long-quality-low.webm')
+  const complete = page.getByText('Complete', { exact: true }).first()
+  await expect(complete).toBeVisible({ timeout: 60_000 })
+
+  const area = page.getByRole('slider', { name: 'Highlight area threshold' })
+  await area.press('Home')
+  await expect(area).toHaveValue('0')
+  const next = page.getByRole('button', { name: 'Next highlighted interval' })
+  const readTime = () =>
+    page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      return usePlaybackStore.getState().currentTime
+    })
+  await next.click()
+  const highlightTime = await readTime()
+
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const timeline = useTimelineStore.getState()
+    timeline.selectClip(timeline.tracks[0].clips[0].id)
+    usePlaybackStore.getState().seek(2)
+    const post = Worker.prototype.postMessage
+    Reflect.set(window, '__analysisJobs', 0)
+    Worker.prototype.postMessage = function (message, options) {
+      if (message.type === 'analyze' && message.jobId?.startsWith('timeline-diff-')) {
+        Reflect.set(window, '__analysisJobs', Reflect.get(window, '__analysisJobs') + 1)
+      }
+      post.call(this, message, options ?? [])
+    }
+    document.querySelector<HTMLElement>('header')?.click()
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
+  await page.keyboard.press('s')
+  await expect(page.getByText('Outdated', { exact: true }).first()).toBeVisible()
+  await area.press('End')
+  await expect(area).toHaveValue('0.25')
+  await area.blur()
+  await page.keyboard.press('Control+z')
+  await expect(complete).toBeVisible()
+  await expect(next).toBeDisabled()
+
+  await area.press('Home')
+  await expect(area).toHaveValue('0')
+  await expect(next).toBeEnabled()
+
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    usePlaybackStore.getState().seek(0)
+  })
+  await next.click()
+  expect(await readTime()).toBe(highlightTime)
+  expect(await page.evaluate(() => Reflect.get(window, '__analysisJobs'))).toBe(0)
+
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    const { colorThreshold, applySettings } = useTimelineDiffStore.getState()
+    applySettings(colorThreshold, 'detailed')
+  })
+  await expect(page.getByText('Outdated', { exact: true }).first()).toBeVisible()
+
+  const resolution = page.getByRole('button', { name: 'Analysis resolution', exact: true })
+  await resolution.click()
+  await page.getByRole('menuitemradio', { name: '640 px', exact: true }).click()
+  await expect(complete).toBeVisible()
+  expect(await page.evaluate(() => Reflect.get(window, '__analysisJobs'))).toBe(0)
 })
