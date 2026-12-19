@@ -15,6 +15,7 @@ import { useKeyboardShortcutsHelp } from './hooks/useKeyboardShortcutsHelp'
 import { useTimelineDiffLifecycle } from './hooks/useTimelineDiff'
 import { importLocalFiles } from './lib/media/importLocalFiles'
 import { captureDroppedHandles } from './lib/media/localReference'
+import { handleTimelineDiffShortcut } from './lib/media/timelineDiffNavigation'
 import { captureCanvasScreenshot, downloadBlob } from './lib/screenshotExport'
 import { useHistoryStore } from './stores/historyStore'
 import { usePersistenceStore } from './stores/persistenceStore'
@@ -86,6 +87,7 @@ export default function App() {
   const { undo, redo, runWithHistory } = useHistoryStore()
 
   useKeyboardShortcuts('app', (e) => {
+    if (handleTimelineDiffShortcut(e)) return
     if (e.altKey) return
 
     // PERSIST-002: Save project (Ctrl+S)

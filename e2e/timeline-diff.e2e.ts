@@ -793,3 +793,104 @@ test('編集と解像度を戻すと解析を実行せず結果を復元する',
   await expect(complete).toBeVisible()
   expect(await page.evaluate(() => Reflect.get(window, '__analysisJobs'))).toBe(0)
 })
+
+test('差分区間へボタンとショートカットで移動できる', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'partition-a.mp4')
+  await uploadToTrack(page, 'Media B', 'partition-b.mp4')
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+
+  const previous = page.getByRole('button', { name: 'Previous highlighted interval' })
+  const next = page.getByRole('button', { name: 'Next highlighted interval' })
+  const assertTime = (seconds: number) =>
+    expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+          return usePlaybackStore.getState().currentTime
+        }),
+      )
+      .toBeCloseTo(seconds, 2)
+  const reset = () =>
+    page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      usePlaybackStore.getState().seek(0)
+    })
+
+  for (const [width, height] of [
+    [800, 600],
+    [1024, 768],
+    [1440, 900],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await reset()
+    await expect(previous).toBeInViewport({ ratio: 1 })
+    await expect(next).toBeInViewport({ ratio: 1 })
+    const row = page.getByRole('group', { name: 'Timeline difference controls' })
+    const overlaps = await row.evaluate((element) => {
+      const groups = Array.from(element.querySelectorAll('[role="group"]'))
+      const overlapsAnother = (elements: Element[]) => {
+        const rects = elements.map((child) => child.getBoundingClientRect())
+        return rects.some((rect, index) =>
+          rects
+            .slice(0, index)
+            .some(
+              (other) =>
+                rect.left < other.right &&
+                other.left < rect.right &&
+                rect.top < other.bottom &&
+                other.top < rect.bottom,
+            ),
+        )
+      }
+      return (
+        overlapsAnother(groups) ||
+        groups.some((group) => overlapsAnother(Array.from(group.children)))
+      )
+    })
+    expect(overlaps).toBe(false)
+    await next.click()
+    await assertTime(9.95)
+    await next.click()
+    await assertTime(19.95)
+    await previous.click()
+    await assertTime(9.95)
+  }
+
+  await page.setViewportSize({ width: 320, height: 640 })
+  const setAnalysisState = (status: 'partial' | 'analyzing') =>
+    page.evaluate(async (status) => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      // Keep the verified highlights while exercising the longest status/action combinations.
+      useTimelineDiffStore.setState({ status, canResume: status === 'partial', progress: 99 })
+    }, status)
+  for (const status of ['partial', 'analyzing'] as const) {
+    await setAnalysisState(status)
+    await expect(previous).toBeInViewport({ ratio: 1 })
+    await expect(next).toBeInViewport({ ratio: 1 })
+    const area = page.getByRole('slider', { name: 'Highlight area threshold' })
+    await area.scrollIntoViewIfNeeded()
+    await expect(area).toBeInViewport({ ratio: 1 })
+    await reset()
+    await next.click()
+    await assertTime(9.95)
+    await previous.click()
+    await assertTime(19.95)
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+
+  const preview = page.getByTitle('Replace Media A')
+  for (const focus of [preview, page.locator('[data-timeline-panel]')]) {
+    await reset()
+    await focus.focus()
+    await page.keyboard.press('Alt+ArrowDown')
+    await assertTime(9.95)
+    await page.keyboard.press('Alt+ArrowDown')
+    await assertTime(19.95)
+    await page.keyboard.press('Alt+ArrowUp')
+    await assertTime(9.95)
+  }
+})
