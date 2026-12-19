@@ -1,4 +1,5 @@
 import { handleTimelineDiffShortcut } from '../lib/media/timelineDiffNavigation'
+import { getLastFrameTimeBefore } from '../lib/media/timelineFrameRate'
 import { useHistoryStore } from '../stores/historyStore'
 import { useKeyframeStore } from '../stores/keyframeStore'
 import { usePlaybackStore } from '../stores/playbackStore'
@@ -51,11 +52,20 @@ export function useTimelineKeys() {
     ) {
       e.preventDefault()
       if (e.code === 'Home') playback.seek(0)
-      if (e.code === 'End') playback.seek(Math.max(0, duration - dt))
-      if (e.code === 'KeyI' && selected.length)
-        playback.seek(Math.min(...selected.map((c) => c.startTime)))
-      if (e.code === 'KeyO' && selected.length)
-        playback.seek(Math.max(...selected.map((c) => c.endTime)) - dt)
+      if (e.code === 'End') playback.seek(duration)
+      if ((e.code === 'KeyI' || e.code === 'KeyO') && selected.length) {
+        const seekStart = e.code === 'KeyI'
+        const clip = selected.reduce((best, candidate) => {
+          const precedes = seekStart
+            ? candidate.startTime < best.startTime
+            : candidate.endTime > best.endTime
+          return precedes ? candidate : best
+        })
+        const firstFrameTime = Math.ceil(clip.startTime * frameRate - 0.000001) / frameRate
+        const lastFrameTime = getLastFrameTimeBefore(clip.endTime, frameRate)
+        if (firstFrameTime > lastFrameTime) playback.seek(clip.startTime, { exact: true })
+        else playback.seek(seekStart ? firstFrameTime : lastFrameTime)
+      }
       if (e.code === 'F2') state.clearSelection()
       if (e.code === 'KeyB')
         history.runWithHistory(() =>

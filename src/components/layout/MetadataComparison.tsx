@@ -85,6 +85,10 @@ async function extractMetadata(media: MediaFile): Promise<ExtendedMetadata> {
   }
 
   if (media.type === 'video') {
+    if (media.frameRate !== undefined) {
+      const rate = Number(media.frameRate.toFixed(3))
+      base.frameRate = media.variableFrameRate ? `${rate} fps (variable)` : `${rate} fps`
+    }
     if (media.duration) {
       base.duration = formatDuration(media.duration)
       base.durationSeconds = media.duration
@@ -110,8 +114,6 @@ async function extractMetadata(media: MediaFile): Promise<ExtendedMetadata> {
         base.height = video.videoHeight
         base.aspectRatio = calculateAspectRatio(video.videoWidth, video.videoHeight)
       }
-      // Estimate frame rate from video (approximate)
-      base.frameRate = '—' // Can't reliably get this from browser
     } catch {
       // Ignore errors
     }
@@ -238,6 +240,7 @@ export function MetadataComparison() {
       'size',
       'format',
       'bitrate',
+      'frameRate',
       'aspectRatio',
       'sampleRate',
       'channels',
@@ -362,6 +365,14 @@ export function MetadataComparison() {
                         valueB={metadataB?.bitrate}
                       />
                     </>
+                  )}
+
+                  {(mediaA?.type === 'video' || mediaB?.type === 'video') && (
+                    <ComparisonRow
+                      label="Frame Rate"
+                      valueA={metadataA?.frameRate}
+                      valueB={metadataB?.frameRate}
+                    />
                   )}
 
                   {/* Audio specific */}

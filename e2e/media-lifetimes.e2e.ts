@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { expect, test, type Page } from '@playwright/test'
@@ -337,4 +338,98 @@ test('抽出失敗後も移動と表示切替で読み込み表示へ戻らな�
   await expect(page.locator('[data-clip] .opacity-50')).toHaveCount(1)
   await expect(page.locator('[data-clip] .animate-pulse')).toHaveCount(0)
   expect(await page.evaluate(() => window.__filmstripLifetime.videos.length)).toBe(1)
+})
+
+const unsupportedFile = {
+  name: 'notes.txt',
+  mimeType: 'text/plain',
+  buffer: Buffer.from('text is not a comparison source'),
+}
+async function videoFixture(name: string) {
+  return {
+    name,
+    mimeType: 'video/webm',
+    buffer: await readFile(path.join(process.cwd(), 'e2e/fixtures', name)),
+  }
+}
+
+async function dropFiles(page: Page, files: Array<typeof unsupportedFile>, selector = 'header') {
+  await page.evaluate(() => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.multiple = true
+    input.hidden = true
+    input.id = 'drop-file-fixture'
+    document.body.append(input)
+  })
+  await page.locator('#drop-file-fixture').setInputFiles(files)
+  await page.locator(selector).evaluate((target) => {
+    const input = document.querySelector<HTMLInputElement>('#drop-file-fixture')!
+    const dataTransfer = new DataTransfer()
+    for (const file of Array.from(input.files ?? [])) dataTransfer.items.add(file)
+    input.remove()
+    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+  })
+}
+
+test('ファイル選択で非対応の素材を知らせ、動画は取り込む', async ({ page }) => {
+  await openApp(page)
+  const chooserReady = page.waitForEvent('filechooser')
+  await page.getByText('Media A', { exact: true }).last().click()
+  await (
+    await chooserReady
+  ).setFiles([unsupportedFile, await videoFixture('long-quality-high.webm')])
+  const activity = page.getByRole('region', { name: '素材の読み込み' })
+  await expect(activity.getByRole('alert')).toContainText('notes.txt')
+  await expect(activity.getByRole('alert')).toContainText('動画・画像のみ対応')
+  await expect(page.locator('[data-clip]')).toContainText('long-quality-high.webm')
+})
+
+test('画面全体へのドロップは取り込めた順で A/B に配置する', async ({ page }) => {
+  await openApp(page)
+  await dropFiles(page, [
+    unsupportedFile,
+    await videoFixture('long-quality-high.webm'),
+    await videoFixture('long-quality-low.webm'),
+  ])
+  await expect(page.getByRole('alert').filter({ hasText: 'notes.txt' })).toBeVisible()
+  await expect(page.locator('[data-track-id="track-a"] [data-clip]')).toContainText(
+    'long-quality-high.webm',
+  )
+  await expect(page.locator('[data-track-id="track-b"] [data-clip]')).toContainText(
+    'long-quality-low.webm',
+  )
+})
+
+test('残りの読み込みを中止しても非対応ファイルの通知を保持する', async ({ page }) => {
+  await holdImages(page)
+  await openApp(page)
+  await dropFiles(page, [unsupportedFile, uploadFile])
+  const activity = page.getByRole('region', { name: '素材の読み込み' })
+  const cancel = activity.getByRole('button', { name: 'すべて中止' })
+  await expect(cancel).toBeVisible()
+  await expect(activity.getByRole('alert')).toContainText('notes.txt')
+  await cancel.click()
+  await expect(cancel).toHaveCount(0)
+  await expect(activity.getByRole('alert')).toContainText('notes.txt')
+  await expect.poll(() => snapshot(page)).toEqual({ files: [], clips: [] })
+
+  await page.evaluate(() => window.__mediaLifetime.release())
+  await dropFiles(page, [uploadFile], 'section[aria-label="素材の読み込み"]')
+  await expect(page.locator('[data-clip]')).toContainText(uploadFile.name)
+})
+
+test('壊れた動画のドロップを通知し、後続ファイルを取り込む', async ({ page }) => {
+  const errors: Error[] = []
+  page.on('pageerror', (error) => errors.push(error))
+  await openApp(page)
+  await dropFiles(page, [
+    { name: 'broken.mp4', mimeType: 'video/mp4', buffer: Buffer.from('invalid video') },
+    await videoFixture('long-quality-high.webm'),
+  ])
+  await expect(
+    page.getByRole('alert').filter({ hasText: '読み込めなかったファイル' }),
+  ).toContainText('broken.mp4')
+  await expect(page.locator('[data-clip]')).toContainText('long-quality-high.webm')
+  expect(errors).toEqual([])
 })

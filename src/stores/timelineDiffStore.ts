@@ -56,6 +56,57 @@ interface TimelineDiffStore {
     savedTail?: TimelineDiffRange,
   ) => void
   invalidate: (message?: string) => void
+  hasResult: (fingerprint: string) => boolean
+  restoreResult: (fingerprint: string) => boolean
+}
+
+type SavedResult = Pick<
+  TimelineDiffStore,
+  | 'frames'
+  | 'status'
+  | 'message'
+  | 'progress'
+  | 'completedFrames'
+  | 'totalFrames'
+  | 'canResume'
+  | 'savedTail'
+>
+
+const savedResults = new Map<string, SavedResult>()
+const maxResults = 5
+
+function trimSavedResults(limit: number) {
+  while (savedResults.size > limit) {
+    const oldest = savedResults.keys().next()
+    if (!oldest.done) savedResults.delete(oldest.value)
+  }
+}
+
+function saveResult(state: TimelineDiffStore) {
+  const {
+    sourceFingerprint,
+    frames,
+    status,
+    message,
+    progress,
+    completedFrames,
+    totalFrames,
+    canResume,
+    savedTail,
+  } = state
+  if (!sourceFingerprint || (status !== 'complete' && !canResume)) return
+  savedResults.delete(sourceFingerprint)
+  savedResults.set(sourceFingerprint, {
+    frames,
+    status,
+    message,
+    progress,
+    completedFrames,
+    totalFrames,
+    canResume,
+    savedTail,
+  })
+  trimSavedResults(maxResults)
 }
 
 function clampThreshold(value: number): number {
@@ -67,6 +118,7 @@ function markSettingsStale(
   updates: Partial<Pick<TimelineDiffStore, 'colorThreshold' | 'resolution'>>,
 ) {
   const hasAnalysis = state.status !== 'idle' || state.frames.length > 0
+  saveResult(state)
   return {
     ...updates,
     ...(hasAnalysis
@@ -88,7 +140,7 @@ function markSettingsStale(
   }
 }
 
-export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
+export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   canResume: false,
   colorThreshold: 0.1,
   areaThreshold: 0.02,
@@ -123,7 +175,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
       }
     }),
 
-  beginAnalysis: (jobId, sourceFingerprint) =>
+  beginAnalysis: (jobId, sourceFingerprint) => {
+    savedResults.delete(sourceFingerprint)
     set({
       status: 'analyzing',
       canResume: false,
@@ -137,7 +190,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
       segments: [],
       preview: {},
       savedTail: undefined,
-    }),
+    })
+  },
 
   resumeAnalysis: (jobId) => set({ status: 'analyzing', jobId, canResume: false, message: null }),
 
@@ -184,30 +238,33 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
     ),
 
   finishAnalysis: (jobId, status, message, resumable = false, savedTail) =>
-    set((state) =>
-      state.jobId === jobId
-        ? {
-            status,
-            canResume:
-              status === 'partial' &&
-              resumable &&
-              state.frames.length > 0 &&
-              state.frames.length === state.completedFrames &&
-              state.completedFrames < state.totalFrames &&
-              state.frames.every((frame) => frame.status === 'compared'),
-            message: message ?? null,
-            jobId: null,
-            preview: {},
-            savedTail: status === 'partial' && resumable ? savedTail : undefined,
-            progress: status === 'complete' ? 100 : state.progress,
-          }
-        : state,
-    ),
+    set((state) => {
+      if (state.jobId !== jobId) return state
+      const canResume =
+        status === 'partial' &&
+        resumable &&
+        state.frames.length > 0 &&
+        state.frames.length === state.completedFrames &&
+        state.completedFrames < state.totalFrames &&
+        state.frames.every((frame) => frame.status === 'compared')
+
+      if (status === 'complete' || canResume) trimSavedResults(maxResults - 1)
+      return {
+        status,
+        canResume,
+        message: message ?? null,
+        jobId: null,
+        preview: {},
+        savedTail: status === 'partial' && resumable ? savedTail : undefined,
+        progress: status === 'complete' ? 100 : state.progress,
+      }
+    }),
 
   invalidate: (message = 'Timeline or media changed. Run the comparison again.') =>
     set((state) => {
       const hasAnalysis = state.status !== 'idle' || state.frames.length > 0
       if (!hasAnalysis) return state
+      saveResult(state)
       return {
         status: 'stale',
         canResume: false,
@@ -223,4 +280,21 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set) => ({
         savedTail: undefined,
       }
     }),
+
+  hasResult: (fingerprint) => savedResults.has(fingerprint),
+
+  restoreResult: (fingerprint) => {
+    const result = savedResults.get(fingerprint)
+    if (!result) return false
+    savedResults.delete(fingerprint)
+    if (get().sourceFingerprint !== fingerprint) saveResult(get())
+    set((state) => ({
+      ...result,
+      sourceFingerprint: fingerprint,
+      segments: buildTimelineDiffSegments(result.frames, state.areaThreshold),
+      jobId: null,
+      preview: {},
+    }))
+    return true
+  },
 }))

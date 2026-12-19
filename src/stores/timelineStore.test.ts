@@ -75,6 +75,17 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
+it('フレームレートが低くても短い動画の長さを保持する', () => {
+  media.setState({ files: [{ ...source('slow'), frameRate: 1 }, source('single-frame', 1 / 30)] })
+  const state = timeline.getState()
+  state.addClip('track-a', 'slow', 0, 10)
+  const clip = state.addClip('track-b', 'single-frame', 0, 1 / 30)
+
+  expect(timeline.getState().frameRate).toBe(1)
+  expect(clip.endTime - clip.startTime).toBe(1 / 30)
+  expect(findActiveClip([clip], 0)).toEqual(clip)
+})
+
 describe('クリップの素材時刻を保つ編集', () => {
   it.each([
     {

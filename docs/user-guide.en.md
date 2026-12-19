@@ -109,7 +109,8 @@ Resume also reuses verified results from the later section when they still match
 the area threshold before resuming. Reloading the page clears the results.
 
 Changes to Pixel or Resolution can be staged while analysis results exist. Choose **Apply & Analyze**
-to use the new settings and analyze from the start, or **Discard** to keep the applied settings.
+to analyze with new settings, **Apply & Restore** to reuse a retained result, or **Discard** to keep
+the applied settings.
 When zoomed out, clicking a red mark seeks to a changed frame represented by that mark.
 
 | Setting                       | Meaning                                                                      |
@@ -123,9 +124,10 @@ Transparent pixels are compared by visible color and opacity; hidden RGB differe
 transparent pixels do not count. Missing frames, A/B gaps, unsupported media, and decode errors are
 separate from “no difference.” The lane also distinguishes analyzed and not-yet-analyzed intervals.
 
-Results live only in the current browser session. Project, timeline, and media changes discard them.
-Applying new Pixel or Resolution settings also discards them. Changing only the area threshold updates highlights from existing
-frame scores without decoding again.
+The open page retains up to five completed or resumable results. Restore the original media, clip
+placement, and Pixel and Resolution settings to see the matching result again. Reloading the page or
+reselecting media requires a new analysis. Changing only the area threshold updates highlights from
+retained frame scores without decoding again.
 
 ### Current-frame regions
 

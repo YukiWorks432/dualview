@@ -228,6 +228,10 @@ export interface MediaFile {
   processingProgress?: number // 0-100 for progress display
   // Video decode metadata
   videoCodec?: string
+  frameRate?: number
+  variableFrameRate?: boolean
+  frameTimeResolution?: number
+  firstFrameTime?: number
   playbackBackend?: 'native' | 'mediabunny'
   hasAlpha?: boolean
 }

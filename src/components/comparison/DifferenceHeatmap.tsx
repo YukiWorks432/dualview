@@ -79,8 +79,18 @@ export function DifferenceHeatmap() {
       if (
         playback.isPlaying
           ? !isVisualFrameReady(sourceA) || !isVisualFrameReady(sourceB)
-          : !isPausedVisualFrameReady(sourceA, activeClipA, playback.currentTime) ||
-            !isPausedVisualFrameReady(sourceB, activeClipB, playback.currentTime)
+          : !isPausedVisualFrameReady(
+              sourceA,
+              activeClipA,
+              playback.currentTime,
+              playback.onFrameGrid,
+            ) ||
+            !isPausedVisualFrameReady(
+              sourceB,
+              activeClipB,
+              playback.currentTime,
+              playback.onFrameGrid,
+            )
       )
         return
 
