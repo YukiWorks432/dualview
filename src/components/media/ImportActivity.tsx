@@ -52,6 +52,8 @@ export function ImportActivity() {
           <input
             type="file"
             aria-label={`${file.name}を再指定`}
+            onDragOver={(event) => event.stopPropagation()}
+            onDrop={(event) => event.stopPropagation()}
             onChange={async (event) => {
               const source = event.currentTarget.files?.[0]
               event.currentTarget.value = ''

@@ -36,6 +36,15 @@ test('参照素材の再読込と再指定でクリップを保持し、動画�
   await page.getByRole('button', { name: 'Open', exact: true }).click()
   const input = page.getByLabel('linked.pngを再指定', { exact: true })
   await expect(input).toBeVisible()
+  const retainedNativeDrop = await input.evaluate((element, png) => {
+    const dataTransfer = new DataTransfer()
+    const bytes = Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0))
+    dataTransfer.items.add(new File([bytes], 'linked.png', { type: 'image/png' }))
+    return element.dispatchEvent(
+      new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }),
+    )
+  }, png)
+  expect(retainedNativeDrop).toBe(true)
   await input.setInputFiles({
     name: 'linked.png',
     mimeType: 'image/png',
