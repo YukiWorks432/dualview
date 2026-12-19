@@ -1,3 +1,4 @@
+import { handleTimelineDiffShortcut } from '../lib/media/timelineDiffNavigation'
 import { useHistoryStore } from '../stores/historyStore'
 import { useKeyframeStore } from '../stores/keyframeStore'
 import { usePlaybackStore } from '../stores/playbackStore'
@@ -7,6 +8,7 @@ import { useKeyboardShortcuts } from './useKeyboardShortcuts'
 export function useTimelineKeys() {
   useKeyboardShortcuts('timeline', (e) => {
     if (!(e.target instanceof Element) || !e.target.closest('[data-timeline-panel]')) return
+    if (handleTimelineDiffShortcut(e)) return
     if (['Enter', 'Tab'].includes(e.key)) return
     if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) return
     const state = useTimelineStore.getState(),

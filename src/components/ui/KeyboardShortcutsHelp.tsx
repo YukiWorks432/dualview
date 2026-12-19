@@ -27,6 +27,7 @@ const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       },
       { keys: ['H / V'], description: '手のひら / 選択' },
       { keys: ['PageUp / PageDown'], description: '前後1フレーム。Shift付きは10フレーム' },
+      { keys: ['Alt+↑ / Alt+↓'], description: '前後の差分区間へ移動' },
       { keys: ['I / O'], description: '選択クリップの先頭 / 最後のフレーム' },
       { keys: ['B / N'], description: 'ループ範囲の開始 / 終了' },
       { keys: ['Ctrl/⌘', 'Shift', 'D'], description: '現在位置で分割' },

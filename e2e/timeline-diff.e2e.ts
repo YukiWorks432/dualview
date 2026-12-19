@@ -715,3 +715,65 @@ test('fits both comparison tracks to the viewport when opening videos of differe
     })
     .toBeLessThan(3)
 })
+
+test('差分区間へボタンとショートカットで移動できる', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'partition-a.mp4')
+  await uploadToTrack(page, 'Media B', 'partition-b.mp4')
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+
+  const previous = page.getByRole('button', { name: 'Previous highlighted interval' })
+  const next = page.getByRole('button', { name: 'Next highlighted interval' })
+  const assertTime = (seconds: number) =>
+    expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+          return usePlaybackStore.getState().currentTime
+        }),
+      )
+      .toBeCloseTo(seconds, 0)
+  const reset = () =>
+    page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      usePlaybackStore.getState().seek(0)
+    })
+
+  for (const [width, height] of [
+    [800, 600],
+    [1024, 768],
+    [1440, 900],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await reset()
+    await expect(previous).toBeInViewport()
+    await expect(next).toBeInViewport()
+    const overlaps = await next.locator('../../..').evaluate((row) =>
+      Array.from(row.children).some((group) => {
+        const rects = Array.from(group.children, (child) => child.getBoundingClientRect())
+        return rects.some((rect, index) => index > 0 && rects[index - 1].right > rect.left)
+      }),
+    )
+    expect(overlaps).toBe(false)
+    await next.click()
+    await assertTime(10)
+    await next.click()
+    await assertTime(20)
+    await previous.click()
+    await assertTime(10)
+  }
+
+  const mode = page.getByRole('tablist', { name: 'Comparison modes' }).getByRole('tab').first()
+  for (const focus of [mode, next]) {
+    await reset()
+    await focus.focus()
+    await page.keyboard.press('Alt+ArrowDown')
+    await assertTime(10)
+    await page.keyboard.press('Alt+ArrowDown')
+    await assertTime(20)
+    await page.keyboard.press('Alt+ArrowUp')
+    await assertTime(10)
+  }
+})

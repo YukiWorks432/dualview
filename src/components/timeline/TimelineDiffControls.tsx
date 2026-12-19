@@ -10,6 +10,7 @@ import {
   buildTimelineDiffSegments,
   findNextTimelineDiffSegment,
 } from '../../lib/media/timelineDiff'
+import { navigateTimelineDiffHighlight } from '../../lib/media/timelineDiffNavigation'
 import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParallel'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
@@ -41,7 +42,6 @@ function statusLabel(status: string): string {
 export function TimelineDiffControls() {
   const tracks = useTimelineStore((state) => state.tracks)
   const currentTime = usePlaybackStore((state) => state.currentTime)
-  const seek = usePlaybackStore((state) => state.seek)
   const canResume = useTimelineDiffStore((state) => state.canResume)
   const activeColor = useTimelineDiffStore((state) => state.colorThreshold)
   const activeResolution = useTimelineDiffStore((state) => state.resolution)
@@ -91,157 +91,164 @@ export function TimelineDiffControls() {
   return (
     <div
       data-marquee-ignore
-      className="h-9 shrink-0 px-2 flex items-center gap-2 overflow-x-auto border-b border-border bg-surface text-[10px] whitespace-nowrap"
+      className="h-9 shrink-0 px-2 flex items-center gap-2 border-b border-border bg-surface text-[10px] whitespace-nowrap"
     >
-      <span className="font-medium text-text-secondary">A/B difference</span>
-      <span className="text-text-muted" title={message ?? undefined}>
-        {statusLabel(status)}
-        {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
-      </span>
-      {provisional.length > 0 && (
-        <span
-          className="text-text-secondary"
-          title="Confirmed progress is shown separately. Provisional highlights may change."
-        >
-          Provisional highlights: {provisional.length}
+      <div className="flex shrink-0 items-center gap-2 [&>*]:shrink-0">
+        <span className="font-medium text-text-secondary">A/B difference</span>
+        <span className="text-text-muted" title={message ?? undefined}>
+          {statusLabel(status)}
+          {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
         </span>
-      )}
-      {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
-      {canResume && (
-        <button
-          onClick={resumeTimelineDiffAnalysis}
-          className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary hover:bg-surface-hover"
-          title="Continue with the applied settings and reuse verified intervals"
-        >
-          <Play className="h-3 w-3" /> Resume
-        </button>
-      )}
-      {isRunning ? (
-        <button
-          onClick={cancelTimelineDiffAnalysis}
-          disabled={status === 'cancelling'}
-          className="surface-control ui-radius-sm inline-flex h-6 items-center gap-1 border px-2 text-text-secondary disabled:opacity-50"
-          title="Cancel A/B analysis"
-        >
-          <Square className="h-3 w-3" /> Cancel
-        </button>
-      ) : !changed ? (
-        <button
-          onClick={startTimelineDiffAnalysis}
-          disabled={!canAnalyze}
-          className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-          title={
-            canAnalyze
-              ? 'Analyze all displayed A/B frame intervals'
-              : 'Add a clip to both A and B tracks'
-          }
-        >
-          <Play className="h-3 w-3" /> Analyze
-        </button>
-      ) : null}
-      <label
-        className="flex items-center gap-1 text-text-muted"
-        title="Pixel color threshold. Changes require analysis."
-      >
-        Pixel{' '}
-        <Slider
-          aria-label="Pixel difference threshold"
-          min={0}
-          max={1}
-          step={0.01}
-          value={colorThreshold}
-          onChange={(event) => updateDraft(Number(event.target.value), resolution)}
-          className="w-14 shrink-0"
-        />
-        <span className="w-7 text-text-secondary">{colorThreshold.toFixed(2)}</span>
-      </label>
-      <label
-        className="flex items-center gap-1 text-text-muted"
-        title="Minimum differing area to highlight. Updates existing results immediately."
-      >
-        Area{' '}
-        <Slider
-          aria-label="Highlight area threshold"
-          min={0}
-          max={0.25}
-          step={0.005}
-          value={areaThreshold}
-          onChange={(event) => setAreaThreshold(Number(event.target.value))}
-          className="w-14 shrink-0"
-        />
-        <span className="w-8 text-text-secondary">{(areaThreshold * 100).toFixed(1)}%</span>
-      </label>
-      <label
-        className="flex items-center gap-1 text-text-muted"
-        title="Resolution changes require analysis."
-      >
-        Resolution
-        <Select
-          aria-label="Analysis resolution"
-          value={resolution}
-          onValueChange={(value) => updateDraft(colorThreshold, value as TimelineDiffResolution)}
-          options={[
-            { value: 'standard', label: '640 px' },
-            { value: 'detailed', label: 'Full' },
-          ]}
-          className="surface-control h-6 w-auto ui-radius-sm border px-1 text-[10px] text-text-secondary"
-        />
-      </label>
-      {changed && (
-        <>
-          <span className="text-text-secondary">
-            Applied: {activeColor.toFixed(2)} ·{' '}
-            {activeResolution === 'standard' ? '640 px' : 'Full'}
+        {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
+        {canResume && (
+          <button
+            onClick={resumeTimelineDiffAnalysis}
+            className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary hover:bg-surface-hover"
+            title="Continue with the applied settings and reuse verified intervals"
+          >
+            <Play className="h-3 w-3" /> Resume
+          </button>
+        )}
+        {isRunning ? (
+          <button
+            onClick={cancelTimelineDiffAnalysis}
+            disabled={status === 'cancelling'}
+            className="surface-control ui-radius-sm inline-flex h-6 items-center gap-1 border px-2 text-text-secondary disabled:opacity-50"
+            title="Cancel A/B analysis"
+          >
+            <Square className="h-3 w-3" /> Cancel
+          </button>
+        ) : !changed ? (
+          <button
+            onClick={startTimelineDiffAnalysis}
+            disabled={!canAnalyze}
+            className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+            title={
+              canAnalyze
+                ? 'Analyze all displayed A/B frame intervals'
+                : 'Add a clip to both A and B tracks'
+            }
+          >
+            <Play className="h-3 w-3" /> Analyze
+          </button>
+        ) : null}
+        <span className="inline-flex items-center gap-1">
+          <button
+            onClick={() => navigateTimelineDiffHighlight('previous')}
+            disabled={!previousSegment}
+            className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
+            title="Previous highlighted interval (Alt+↑)"
+            aria-keyshortcuts="Alt+ArrowUp"
+            aria-label="Previous highlighted interval"
+          >
+            <ArrowLeft className="h-3 w-3" />
+          </button>
+          <button
+            onClick={() => navigateTimelineDiffHighlight('next')}
+            disabled={!nextSegment}
+            className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
+            title="Next highlighted interval (Alt+↓)"
+            aria-keyshortcuts="Alt+ArrowDown"
+            aria-label="Next highlighted interval"
+          >
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </span>
+      </div>
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0">
+        {provisional.length > 0 && (
+          <span
+            className="text-text-secondary"
+            title="Confirmed progress is shown separately. Provisional highlights may change."
+          >
+            Provisional highlights: {provisional.length}
           </span>
-          <button
-            type="button"
-            disabled={status === 'cancelling' || !canAnalyze}
-            className="surface-control ui-radius-sm border px-1.5 disabled:opacity-40"
-            onClick={() => {
-              setDraft(null)
-              useTimelineDiffStore.getState().applySettings(colorThreshold, resolution)
-              startTimelineDiffAnalysis()
-            }}
-          >
-            Apply &amp; Analyze
-          </button>
-          <button
-            type="button"
-            className="surface-control ui-radius-sm border px-1.5"
-            onClick={() => setDraft(null)}
-          >
-            Discard
-          </button>
-        </>
-      )}
-      <span className="flex items-center gap-1 text-text-muted" aria-label="Difference lane legend">
-        <i className="h-2 w-2 bg-[#ff6974]" /> Diff
-        <i className="ml-1 h-2 w-2 bg-[#e6a23c]" /> Gap
-        <i className="ml-1 h-2 w-2 bg-[#a78bfa]" /> Unsupported
-        <i className="ml-1 h-2 w-2 bg-[#f87171]" /> Error
-      </span>
-      <span className="ml-auto inline-flex items-center gap-1">
-        <button
-          onClick={() =>
-            previousSegment && seek(previousSegment.maxDifferenceTime, { exact: true })
-          }
-          disabled={!previousSegment}
-          className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
-          title="Previous highlighted interval"
-          aria-label="Previous highlighted interval"
+        )}
+        <label
+          className="flex items-center gap-1 text-text-muted"
+          title="Pixel color threshold. Changes require analysis."
         >
-          <ArrowLeft className="h-3 w-3" />
-        </button>
-        <button
-          onClick={() => nextSegment && seek(nextSegment.maxDifferenceTime, { exact: true })}
-          disabled={!nextSegment}
-          className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
-          title="Next highlighted interval"
-          aria-label="Next highlighted interval"
+          Pixel{' '}
+          <Slider
+            aria-label="Pixel difference threshold"
+            min={0}
+            max={1}
+            step={0.01}
+            value={colorThreshold}
+            onChange={(event) => updateDraft(Number(event.target.value), resolution)}
+            className="w-14 shrink-0"
+          />
+          <span className="w-7 text-text-secondary">{colorThreshold.toFixed(2)}</span>
+        </label>
+        <label
+          className="flex items-center gap-1 text-text-muted"
+          title="Minimum differing area to highlight. Updates existing results immediately."
         >
-          <ArrowRight className="h-3 w-3" />
-        </button>
-      </span>
+          Area{' '}
+          <Slider
+            aria-label="Highlight area threshold"
+            min={0}
+            max={0.25}
+            step={0.005}
+            value={areaThreshold}
+            onChange={(event) => setAreaThreshold(Number(event.target.value))}
+            className="w-14 shrink-0"
+          />
+          <span className="w-8 text-text-secondary">{(areaThreshold * 100).toFixed(1)}%</span>
+        </label>
+        <label
+          className="flex items-center gap-1 text-text-muted"
+          title="Resolution changes require analysis."
+        >
+          Resolution
+          <Select
+            aria-label="Analysis resolution"
+            value={resolution}
+            onValueChange={(value) => updateDraft(colorThreshold, value as TimelineDiffResolution)}
+            options={[
+              { value: 'standard', label: '640 px' },
+              { value: 'detailed', label: 'Full' },
+            ]}
+            className="surface-control h-6 w-auto ui-radius-sm border px-1 text-[10px] text-text-secondary"
+          />
+        </label>
+        {changed && (
+          <>
+            <span className="text-text-secondary">
+              Applied: {activeColor.toFixed(2)} ·{' '}
+              {activeResolution === 'standard' ? '640 px' : 'Full'}
+            </span>
+            <button
+              type="button"
+              disabled={status === 'cancelling' || !canAnalyze}
+              className="surface-control ui-radius-sm border px-1.5 disabled:opacity-40"
+              onClick={() => {
+                setDraft(null)
+                useTimelineDiffStore.getState().applySettings(colorThreshold, resolution)
+                startTimelineDiffAnalysis()
+              }}
+            >
+              Apply &amp; Analyze
+            </button>
+            <button
+              type="button"
+              className="surface-control ui-radius-sm border px-1.5"
+              onClick={() => setDraft(null)}
+            >
+              Discard
+            </button>
+          </>
+        )}
+        <span
+          className="flex items-center gap-1 text-text-muted"
+          aria-label="Difference lane legend"
+        >
+          <i className="h-2 w-2 bg-[#ff6974]" /> Diff
+          <i className="ml-1 h-2 w-2 bg-[#e6a23c]" /> Gap
+          <i className="ml-1 h-2 w-2 bg-[#a78bfa]" /> Unsupported
+          <i className="ml-1 h-2 w-2 bg-[#f87171]" /> Error
+        </span>
+      </div>
     </div>
   )
 }
