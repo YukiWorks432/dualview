@@ -9,6 +9,7 @@ import { useSyncedZoom } from '../../hooks/useSyncedZoom'
 import { SUPPORTED_MEDIA_ACCEPT } from '../../lib/media/fileTypes'
 import type { VideoFrameElement, VisualFrameElement } from '../../lib/media/frameSource'
 import { calculateVideoMetrics } from '../../lib/metrics'
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { cn } from '../../lib/utils'
 import { useMediaStore } from '../../stores/mediaStore'
 import { usePlaybackStore } from '../../stores/playbackStore'
@@ -21,6 +22,7 @@ import { MetricsOverlay } from './MetricsOverlay'
 import { PixelInspector } from './PixelInspector'
 
 export function SideBySide() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('SideBySide')
   const videoARef = useRef<VideoFrameElement>(null)
   const videoBRef = useRef<VideoFrameElement>(null)
   const imgARef = useRef<HTMLImageElement>(null)

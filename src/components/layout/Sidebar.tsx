@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 
+import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import {
   getAllComparisonCategories,
   getComparisonModeInfo,
@@ -36,6 +37,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({ onCollapse, isMobileOpen, onMobileClose, onOpenProjects }: SidebarProps) {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('Sidebar')
   const [activeTab, setActiveTab] = useState<Tab>('media')
   const { saveCurrentProject, saveStatus, projectMetadata } = usePersistenceStore()
   const {
@@ -301,6 +303,7 @@ export function Sidebar({ onCollapse, isMobileOpen, onMobileClose, onOpenProject
 }
 
 function MediaPanel() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('MediaPanel')
   const { tracks } = useTimelineStore()
 
   // Zeigarnik Effect - Show comparison readiness

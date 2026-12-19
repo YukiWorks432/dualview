@@ -1,5 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 
+import { countPlaybackRender } from '@/lib/playbackRenderDiagnostic'
+
 import { Header } from './components/layout/Header'
 import { Sidebar } from './components/layout/Sidebar'
 import { ImportActivity } from './components/media/ImportActivity'
@@ -28,6 +30,7 @@ const ExportDialog = lazy(() =>
 )
 
 export default function App() {
+  if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('App')
   useTimelineDiffLifecycle()
   useEffect(() => {
     window.addEventListener('drop', captureDroppedHandles, true)
