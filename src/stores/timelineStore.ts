@@ -401,14 +401,15 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
       track.id === trackId ? { ...track, clips: [...track.clips, { mediaId }] } : track,
     )
     const frameRate = getTimelineFrameRate(tracksWithNewClip, files)
-    const addedVideo =
-      tracks.some((track) => track.id === trackId) &&
-      useMediaStore.getState().getFile(mediaId)?.type === 'video'
-    // Rounding down a video's length can exclude its final picture at mixed rates.
+    const media = useMediaStore.getState().getFile(mediaId)
+    const addedVideo = tracks.some((track) => track.id === trackId) && media?.type === 'video'
+    // Keep the full count of source frames when the comparison grid uses another rate.
+    const durationFrameRate =
+      media?.type === 'video' ? (media.variableFrameRate ? undefined : media.frameRate) : frameRate
     const snappedStart = snapTimeToFrame(startTime, frameRate)
-    const placedDuration = addedVideo
-      ? clipDuration
-      : snapTimeToFrame(clipDuration, frameRate) || clipDuration
+    const placedDuration = durationFrameRate
+      ? snapTimeToFrame(clipDuration, durationFrameRate) || clipDuration
+      : clipDuration
 
     const clip: TimelineClip = {
       id: generateId(),
