@@ -146,8 +146,9 @@ async function readSourceMetadata(
     const packetSink = new EncodedPacketSink(track)
     const packets: FrameTiming[] = []
     let hasDeltaFrames = false
+    const codec = await track.getCodec()
     const avcKeyTimes =
-      collectKeys && !source.hasAlpha && (await track.getCodec()) === 'avc'
+      collectKeys && !source.hasAlpha && codec && ['avc', 'hevc', 'vp9', 'av1'].includes(codec)
         ? new Set<number>()
         : undefined
 
@@ -261,9 +262,10 @@ async function createPairWorkspace(
       !sourceB.hasAlpha &&
       [metadataA, metadataB].every(
         (m) =>
-          m.avcKeyTimes && m.orderedRead && m.displayWidth === 3840 && m.displayHeight === 2160,
+          m.avcKeyTimes && m.orderedRead && m.displayWidth === metadataA.displayWidth &&
+          (m.displayWidth === 3840 || m.displayWidth === 4096) && m.displayHeight === 2160,
       )
-        ? createUhdScaler(request.frequentReadback, profile, aligned && readback === 'packed')
+        ? createUhdScaler(request.frequentReadback, profile, aligned && readback === 'packed', metadataA.displayWidth, size.height)
         : null
     const packed = scale?.packed ?? null
     return {

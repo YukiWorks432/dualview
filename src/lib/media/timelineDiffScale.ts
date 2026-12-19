@@ -8,17 +8,19 @@ export function createUhdScaler(
   willReadFrequently = false,
   profile?: TimelineDiffProfile,
   pack = false,
+  sourceWidth = 3840,
+  outputHeight = 360,
 ) {
   // Firefoxでは不透明な描画面への描画にMediabunnyの回避処理が必要。
   if (navigator.userAgent.includes('Firefox')) return null
-  const large = new OffscreenCanvas(2560, 1440).getContext('2d', { alpha: true })
-  const half = new OffscreenCanvas(1280, 720).getContext('2d', { alpha: true })
+  const large = new OffscreenCanvas(2560, outputHeight * 4).getContext('2d', { alpha: true })
+  const half = new OffscreenCanvas(1280, outputHeight * 2).getContext('2d', { alpha: true })
   if (!large || !half) return null
   large.imageSmoothingQuality = half.imageSmoothingQuality = 'high'
   half.globalCompositeOperation = 'copy'
 
   const packed = pack
-    ? new OffscreenCanvas(640, 720).getContext('2d', { alpha: false, willReadFrequently })
+    ? new OffscreenCanvas(640, outputHeight * 2).getContext('2d', { alpha: false, willReadFrequently })
     : null
 
   const scale = (
@@ -27,7 +29,7 @@ export function createUhdScaler(
     y = 0,
   ): Pick<CanvasSink, 'canvases' | 'getCanvas'> => {
     const out =
-      packed ?? new OffscreenCanvas(640, 360).getContext('2d', { alpha: false, willReadFrequently })
+      packed ?? new OffscreenCanvas(640, outputHeight).getContext('2d', { alpha: false, willReadFrequently })
     if (!out) return fallback
     out.imageSmoothingQuality = 'high'
     // 共有面では描画先以外のもう片側を保持する。
@@ -48,9 +50,9 @@ export function createUhdScaler(
               if (
                 frame.rotation ||
                 frame.flip ||
-                frame.codedWidth !== 3840 ||
+                frame.codedWidth !== sourceWidth ||
                 frame.codedHeight !== 2160 ||
-                frame.squarePixelWidth !== 3840 ||
+                frame.squarePixelWidth !== sourceWidth ||
                 frame.squarePixelHeight !== 2160
               ) {
                 // このフレームは呼び出し元が時刻指定で取り直す。
@@ -58,10 +60,10 @@ export function createUhdScaler(
                 return
               }
               const scaleStart = profile ? performance.now() : 0
-              large.clearRect(0, 0, 2560, 1440)
+              large.clearRect(0, 0, 2560, outputHeight * 4)
               frame.drawWithFit(large, { fit: 'contain' })
-              half.drawImage(large.canvas, 0, 0, 2560, 1440, 0, 0, 1280, 720)
-              out.drawImage(half.canvas, 0, 0, 1280, 720, 0, y, 640, 360)
+              half.drawImage(large.canvas, 0, 0, 2560, outputHeight * 4, 0, 0, 1280, outputHeight * 2)
+              out.drawImage(half.canvas, 0, 0, 1280, outputHeight * 2, 0, y, 640, outputHeight)
               if (large.isContextLost() || half.isContextLost() || out.isContextLost()) {
                 disabled = true
                 return
