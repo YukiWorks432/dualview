@@ -1,6 +1,7 @@
 import { create, type StateCreator, type StoreApi, type UseBoundStore } from 'zustand'
 
 import { calculateTimelineDuration, sliceClip } from '../lib/media/timeline'
+import { DEFAULT_TIMELINE_FRAME_RATE, getTimelineFrameRate } from '../lib/media/timelineFrameRate'
 import { generateId, snapTimeToFrame } from '../lib/utils'
 import type { TimelineTrack, TimelineClip, MediaType, TrackType } from '../types'
 import { useKeyframeStore } from './keyframeStore'
@@ -234,7 +235,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
   selectedClipIds: [],
   playbackSpeed: 1,
   loopRegion: null,
-  frameRate: 30, // Default framerate, can be updated based on video
+  frameRate: DEFAULT_TIMELINE_FRAME_RATE,
   markers: [],
   shuttleSpeed: 0,
   snapEnabled: true,
@@ -394,8 +395,13 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
   },
 
   addClip: (trackId: string, mediaId: string, startTime: number, clipDuration: number) => {
-    const { frameRate } = get()
-    // TL-002: Snap clip times to frame boundaries
+    const { tracks } = get()
+    const files = useMediaStore.getState().files
+    const tracksWithNewClip = tracks.map((track) =>
+      track.id === trackId ? { ...track, clips: [...track.clips, { mediaId }] } : track,
+    )
+    const frameRate = getTimelineFrameRate(tracksWithNewClip, files)
+    // Snap the new clip to the frame grid after placement.
     const snappedStart = snapTimeToFrame(startTime, frameRate)
     const snappedDuration = snapTimeToFrame(clipDuration, frameRate)
 
@@ -409,7 +415,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
       outPoint: snappedDuration,
     }
 
-    const updatedTracks = get().tracks.map((t) =>
+    const updatedTracks = tracks.map((t) =>
       t.id === trackId ? { ...t, clips: [...t.clips, clip] } : t,
     )
 
@@ -1180,10 +1186,19 @@ export const useTimelineStore: TimelineHook = create<TimelineStore>((rawSet, get
     }
     const playback = usePlaybackStore.getState()
     if (duration < state.duration && playback.currentTime >= duration) {
-      playback.seek(
-        Math.max(0, (Math.ceil(duration * next.frameRate - 0.000001) - 1) / next.frameRate),
-      )
+      const { frameRate } = get()
+      playback.seek(Math.max(0, (Math.ceil(duration * frameRate - 0.000001) - 1) / frameRate))
     }
   }
   return createTimelineState(set, get, api)
+})
+
+export function refreshTimelineFrameRate() {
+  const timeline = useTimelineStore.getState()
+  const frameRate = getTimelineFrameRate(timeline.tracks, useMediaStore.getState().files)
+  if (frameRate !== timeline.frameRate) useTimelineStore.setState({ frameRate })
+}
+
+useTimelineStore.subscribe((state, previous) => {
+  if (state.tracks !== previous.tracks) refreshTimelineFrameRate()
 })

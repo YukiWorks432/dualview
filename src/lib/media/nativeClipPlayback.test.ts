@@ -22,6 +22,7 @@ const state: ClipPlaybackState = {
 }
 function makeVideo() {
   const video = {
+    dataset: {} as DOMStringMap,
     paused: true,
     seeking: false,
     currentTime: 0,

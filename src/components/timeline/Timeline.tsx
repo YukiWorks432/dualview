@@ -37,6 +37,7 @@ import { useTimelineDrag, useTimelineTrim } from '../../hooks/useTimelineDrag'
 import { useTimelineKeys } from '../../hooks/useTimelineKeys'
 import { useTimelineViewport } from '../../hooks/useTimelineViewport'
 import { MEDIA_DRAG_TYPE, type MediaDragData } from '../../lib/media/dragData'
+import { formatTimelineRulerFrame, timelineRulerMarkers } from '../../lib/media/timelineRuler'
 import { formatTime, cn } from '../../lib/utils'
 import { useHistoryStore } from '../../stores/historyStore'
 import { useMediaStore } from '../../stores/mediaStore'
@@ -411,69 +412,23 @@ export function Timeline() {
     }
   })
 
-  // TL-015: Generate adaptive time markers based on zoom level
-  const timeMarkers = useMemo(() => {
-    const markers: { time: number; major: boolean }[] = []
-
-    // Calculate optimal interval based on pixels per second
-    // Aim for major markers every ~100px, minor markers every ~25px
-    const targetMajorSpacing = 100 // pixels
-    const targetMinorSpacing = 25 // pixels
-
-    // Calculate time intervals
-    const majorIntervalSec = targetMajorSpacing / pixelsPerSecond
-    const minorIntervalSec = targetMinorSpacing / pixelsPerSecond
-
-    // Snap to nice values (1, 2, 5, 10, 15, 30, 60, etc.)
-    const niceIntervals = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
-    const majorInterval = niceIntervals.find((i) => i >= majorIntervalSec) || 600
-    const proposedMinorInterval =
-      niceIntervals.find((i) => i >= minorIntervalSec && i < majorInterval) || majorInterval / 4
-
-    const minorInterval =
-      pixelsPerSecond / frameRate >= 8
-        ? 1 / frameRate
-        : Math.max(1 / frameRate, Math.ceil(proposedMinorInterval * frameRate) / frameRate)
-    // Generate markers
-    for (
-      let t = Math.max(
-        0,
-        Math.floor(viewport.view.left / pixelsPerSecond / minorInterval) * minorInterval,
-      );
-      t <=
-      Math.min(
+  const timeMarkers = useMemo(
+    () =>
+      timelineRulerMarkers(
         duration,
-        (viewport.view.left + viewport.view.width) / pixelsPerSecond + majorInterval,
-      );
-      t += minorInterval
-    ) {
-      const isMajor =
-        Math.abs(t % majorInterval) < 0.001 || Math.abs((t % majorInterval) - majorInterval) < 0.001
-      markers.push({ time: t, major: isMajor })
-    }
-
-    return markers
-  }, [duration, pixelsPerSecond, viewport.view.left, viewport.view.width, frameRate])
-
-  // Format time based on zoom level (show frames at high zoom)
-  const formatMarkerTime = useCallback(
-    (seconds: number) => {
-      if (pixelsPerSecond > 200) {
-        // High zoom - show frames
-        const totalFrames = Math.floor(seconds * frameRate)
-        const frames = totalFrames % frameRate
-        const secs = Math.floor(totalFrames / frameRate)
-        return `${secs}:${frames.toString().padStart(2, '0')}`
-      } else if (pixelsPerSecond > 50) {
-        // Medium zoom - show seconds.ms
-        return seconds.toFixed(1)
-      } else {
-        // Low zoom - show MM:SS
-        return formatTime(seconds)
-      }
-    },
-    [pixelsPerSecond, frameRate],
+        pixelsPerSecond,
+        viewport.view.left,
+        viewport.view.width,
+        frameRate,
+      ),
+    [duration, pixelsPerSecond, viewport.view.left, viewport.view.width, frameRate],
   )
+
+  const formatMarkerTime = ({ time, frame }: (typeof timeMarkers)[number]) => {
+    if (pixelsPerSecond > 200) return formatTimelineRulerFrame(frame, frameRate)
+    if (pixelsPerSecond > 50) return time.toFixed(1)
+    return formatTime(time)
+  }
 
   return (
     <div
@@ -1024,7 +979,7 @@ export function Timeline() {
                   />
                   {marker.major && (
                     <span className="text-[10px] text-muted-foreground">
-                      {formatMarkerTime(marker.time)}
+                      {formatMarkerTime(marker)}
                     </span>
                   )}
                 </div>

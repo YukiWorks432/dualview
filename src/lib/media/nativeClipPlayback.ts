@@ -4,6 +4,7 @@ import {
   VIDEO_FRAME_SEEK_REQUEST_EVENT,
 } from './presentedVideoFrame'
 import { calculateMediaTime } from './timeline'
+import { alignVideoFrameTime } from './timelineFrameRate'
 
 export interface ClipPlaybackState {
   currentTime: number
@@ -44,7 +45,17 @@ export function syncNativeClipPlayback(
   // instead, also covering positive rates outside the browser's supported range.
   if (!state.isPlaying || direction < 0 || rate < 0.0625 || rate > 16) {
     if (!video.paused) video.pause()
-    seekNativeVideoTo(video, mediaTime, forceSeek)
+    const target = state.isPlaying
+      ? mediaTime
+      : Math.min(
+          clip.outPoint,
+          alignVideoFrameTime(
+            mediaTime,
+            Number(video.dataset.frameRate),
+            Number(video.dataset.frameTimeResolution),
+          ),
+        )
+    seekNativeVideoTo(video, target, forceSeek)
     return
   }
 

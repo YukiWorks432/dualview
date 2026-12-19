@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { ensureProResDecoder } from '../lib/media/prores'
 import { LatestRequestGate } from '../lib/media/requestGate'
 import { calculateMediaTime } from '../lib/media/timeline'
+import { alignVideoFrameTime } from '../lib/media/timelineFrameRate'
 import { usePlaybackStore } from '../stores/playbackStore'
 import type { MediaFile, TimelineClip } from '../types'
 
@@ -59,7 +60,11 @@ export function useProResClipSync(
             continue
           }
 
-          const frame = await sink.getCanvas(mediaTime)
+          const requestedMediaTime = Math.min(
+            clip.outPoint,
+            alignVideoFrameTime(mediaTime, media.frameRate, media.frameTimeResolution),
+          )
+          const frame = await sink.getCanvas(requestedMediaTime)
           if (disposed || !frame || !requestGate.isCurrent(request.generation)) continue
 
           const frameStart = frame.timestamp
@@ -69,7 +74,7 @@ export function useProResClipSync(
             Number.isFinite(frameStart) &&
             Number.isFinite(frameEnd) &&
             frameEnd > frameStart &&
-            mediaTime >= frameStart - 0.000001
+            requestedMediaTime >= frameStart - 0.000001
 
           const canvas = canvasRef.current
           if (!canvas) continue
@@ -89,7 +94,7 @@ export function useProResClipSync(
           if (frameMatchesRequest) {
             canvas.dataset.frameMediaTime = String(frameStart)
             canvas.dataset.frameMediaEndTime = String(frameEnd)
-            canvas.dataset.frameRequestedMediaTime = String(mediaTime)
+            canvas.dataset.frameRequestedMediaTime = String(requestedMediaTime)
             canvas.dataset.frameMediaId = media.id
             canvas.dataset.frameClipId = clip.id
             canvas.dataset.framePresentedGeneration = String(request.generation)

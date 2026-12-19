@@ -369,6 +369,8 @@ export function PixelGridOverlay() {
       {/* Hidden video elements */}
       <video
         ref={videoARef}
+        data-frame-rate={mediaA.frameRate}
+        data-frame-time-resolution={mediaA.frameTimeResolution}
         src={mediaA?.type === 'video' ? mediaA.url : undefined}
         style={{
           position: 'absolute',

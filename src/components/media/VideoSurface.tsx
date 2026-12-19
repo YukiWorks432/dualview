@@ -327,6 +327,8 @@ export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(fun
         className={className}
         style={style}
         data-track={dataTrack}
+        data-frame-rate={media.frameRate}
+        data-frame-time-resolution={media.frameTimeResolution}
         onClick={onClick}
       />
     )
@@ -339,6 +341,8 @@ export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(fun
       className={className}
       style={style}
       data-track={dataTrack}
+      data-frame-rate={media.frameRate}
+      data-frame-time-resolution={media.frameTimeResolution}
       data-frame-source-media-id={media.id}
       data-frame-source-clip-id={clip?.id ?? ''}
       onClick={onClick}

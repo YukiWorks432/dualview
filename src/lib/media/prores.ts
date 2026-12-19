@@ -8,6 +8,9 @@ export interface VideoProbeResult {
   hasAlpha: boolean
   decodable: boolean
   thumbnail?: string
+  frameRate?: number
+  variableFrameRate?: boolean
+  frameTimeResolution?: number
 }
 
 let proResRegistration: Promise<void> | null = null
@@ -96,8 +99,19 @@ export async function probeVideoFile(
       }
     }
 
+    const metrics = await track.computeFrameRateMetrics().catch(() => undefined)
+    const frameTimeResolution = metrics?.frameRateIsConstant
+      ? await track.getTimeResolution().catch(() => undefined)
+      : undefined
+    signal?.throwIfAborted()
+    const frameRate = metrics?.underlyingFrameRate ?? metrics?.bestGuessFrameRate
+    const hasFrameRate = frameRate !== undefined && Number.isFinite(frameRate) && frameRate > 0
+
     return {
       codec,
+      frameRate: hasFrameRate ? frameRate : undefined,
+      frameTimeResolution,
+      variableFrameRate: hasFrameRate ? metrics?.underlyingFrameRate === null : undefined,
       duration,
       width,
       height,

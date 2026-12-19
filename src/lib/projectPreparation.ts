@@ -6,6 +6,7 @@ import type { MediaFile, TimelineTrack } from '../types'
 import type { ProjectRecord } from './indexedDB'
 import type { ClipKeyframes } from './keyframes'
 import { calculateTimelineDuration } from './media/timeline'
+import { getTimelineFrameRate } from './media/timelineFrameRate'
 
 export interface PreparedProject {
   record: ProjectRecord
@@ -105,7 +106,7 @@ export async function prepareProject(
         zoom: timeline.zoom || 1,
         playbackSpeed: timeline.playbackSpeed || 1,
         loopRegion: timeline.loopRegion || null,
-        frameRate: timeline.frameRate || 30,
+        frameRate: getTimelineFrameRate(tracks, files),
         markers: timeline.markers || [],
         snapEnabled: timeline.snapEnabled ?? true,
         snapThreshold: timeline.snapThreshold || 0.1,

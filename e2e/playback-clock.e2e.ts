@@ -118,7 +118,7 @@ test('J/K/L, Space and speed selection advance the real clock and both displayed
     })
   })
   await page.getByTitle('Go to end (End)').click()
-  expect((await snapshot(page)).time).toBe(14 / 30)
+  expect((await snapshot(page)).time).toBe(0.4)
   await expectColor(page, 'a', 'red')
   await expectColor(page, 'b', 'red')
   await page.getByTitle('Go to start (Home)').click()
