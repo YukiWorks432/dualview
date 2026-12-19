@@ -7,11 +7,12 @@ import { getDroppedHandle } from '../lib/media/localReference'
 import { probeVideoFile } from '../lib/media/prores'
 import { generateId } from '../lib/utils'
 import type { MediaFile } from '../types'
-import { useTimelineStore } from './timelineStore'
+import { refreshTimelineFrameRate, useTimelineStore } from './timelineStore'
 
 interface MediaStore {
   files: MediaFile[]
   selectedIds: string[]
+  importIssues: { unsupported: string[]; failed: string[] }
 
   addFile: (file: File, signal?: AbortSignal, embedded?: boolean) => Promise<MediaFile | null>
   reconnectFile: (id: string, file: File) => Promise<void>
@@ -104,6 +105,10 @@ export async function prepareMediaFile(
         const probe = await probeVideoFile(file, signal, onStage)
         signal?.throwIfAborted()
         mediaFile.videoCodec = probe.codec ?? undefined
+        mediaFile.frameRate = probe.frameRate
+        mediaFile.variableFrameRate = probe.variableFrameRate
+        mediaFile.frameTimeResolution = probe.frameTimeResolution
+        mediaFile.firstFrameTime = probe.firstFrameTime
         mediaFile.playbackBackend = probe.codec === 'prores' ? 'mediabunny' : 'native'
         mediaFile.hasAlpha = probe.hasAlpha
         mediaFile.duration = probe.duration
@@ -255,6 +260,7 @@ async function processMedia(
 export const useMediaStore = create<MediaStore>((set, get) => ({
   files: [],
   selectedIds: [],
+  importIssues: { unsupported: [], failed: [] },
 
   addFile: async (source: File, context?: AbortSignal, embedded = false) => {
     const signal = captureMediaImport(context)
@@ -397,7 +403,7 @@ export const useMediaStore = create<MediaStore>((set, get) => ({
       if (file.url.startsWith('blob:')) URL.revokeObjectURL(file.url)
       useTimelineStore.getState().removeClipsByMediaId(file.id)
     })
-    set({ files: [], selectedIds: [] })
+    set({ files: [], selectedIds: [], importIssues: { unsupported: [], failed: [] } })
   },
 
   updateStatus: (id: string, status: MediaFile['status'], message?: string) => {
@@ -435,6 +441,7 @@ export const useMediaStore = create<MediaStore>((set, get) => ({
 // プロジェクト読込はsetStateで一覧を置換するため、その経路も同じ資源境界に含める。
 useMediaStore.subscribe((state, previous) => {
   if (state.files === previous.files) return
+  refreshTimelineFrameRate()
   for (const file of previous.files) {
     const current = state.files.find((item) => item.id === file.id)
     if (!current || current.file !== file.file) {

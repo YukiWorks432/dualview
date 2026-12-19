@@ -8,6 +8,10 @@ export interface VideoProbeResult {
   hasAlpha: boolean
   decodable: boolean
   thumbnail?: string
+  frameRate?: number
+  variableFrameRate?: boolean
+  frameTimeResolution?: number
+  firstFrameTime?: number
 }
 
 let proResRegistration: Promise<void> | null = null
@@ -96,8 +100,28 @@ export async function probeVideoFile(
       }
     }
 
+    const metrics = await track.computeFrameRateMetrics().catch(() => undefined)
+    // Without two distinct timestamps, Mediabunny reports the time resolution as a placeholder.
+    const frameRate =
+      metrics?.underlyingFrameRate ??
+      (metrics?.frameRateIsConstant === false ? metrics.bestGuessFrameRate : undefined)
+    const [frameTimeResolution, firstVideoTimestamp, firstInputTimestamp] =
+      frameRate !== undefined && metrics?.frameRateIsConstant
+        ? await Promise.all([
+            track.getTimeResolution().catch(() => undefined),
+            track.getFirstTimestamp().catch(() => 0),
+            codec === 'prores' ? 0 : input.getFirstTimestamp().catch(() => 0),
+          ])
+        : [undefined, 0, 0]
+    signal?.throwIfAborted()
+    const hasFrameRate = frameRate !== undefined && Number.isFinite(frameRate) && frameRate > 0
+
     return {
       codec,
+      frameRate: hasFrameRate ? frameRate : undefined,
+      frameTimeResolution,
+      firstFrameTime: firstVideoTimestamp - Math.max(0, firstInputTimestamp),
+      variableFrameRate: hasFrameRate ? metrics?.underlyingFrameRate === null : undefined,
       duration,
       width,
       height,

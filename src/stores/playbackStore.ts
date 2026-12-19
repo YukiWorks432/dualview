@@ -5,6 +5,7 @@
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
+import { getLastFrameTimeBefore } from '../lib/media/timelineFrameRate'
 import { useTimelineStore } from './timelineStore'
 
 interface PlaybackStore {
@@ -14,6 +15,7 @@ interface PlaybackStore {
   playbackDirection: 1 | -1
   isShuttling: boolean
   seekRevision: number
+  onFrameGrid: boolean
   volume: number
   isMuted: boolean
   previousVolume: number
@@ -72,10 +74,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
 
   const frameRate = () => useTimelineStore.getState().frameRate || 30
   const lastFrameTime = () =>
-    Math.max(
-      0,
-      (Math.ceil(get().getEffectiveDuration() * frameRate() - 0.000001) - 1) / frameRate(),
-    )
+    Math.max(0, getLastFrameTimeBefore(get().getEffectiveDuration(), frameRate()))
 
   const activeLoop = () => {
     const loop = useTimelineStore.getState().loopRegion
@@ -120,6 +119,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       isPlaying,
       _lastUpdateTime: isPlaying ? now : null,
       seekRevision: state.seekRevision + (wrapped ? 1 : 0),
+      onFrameGrid: !isPlaying,
     })
     if (wrapped) notifySeek()
     notifyUpdate()
@@ -151,6 +151,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
     playbackDirection: 1,
     isShuttling: false,
     seekRevision: 0,
+    onFrameGrid: true,
     volume: 1,
     isMuted: false,
     previousVolume: 1,
@@ -173,7 +174,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       } else if (state.playbackDirection < 0 && state.currentTime <= 0) {
         state.seek(lastFrameTime())
       }
-      publish({ isPlaying: true, _lastUpdateTime: performance.now() })
+      publish({ isPlaying: true, onFrameGrid: false, _lastUpdateTime: performance.now() })
       notifyUpdate()
       if (get()._animationFrameId === null) {
         set({ _animationFrameId: requestAnimationFrame(updatePlayback) })
@@ -199,6 +200,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       publish({
         currentTime,
         seekRevision: state.seekRevision + 1,
+        onFrameGrid: !options?.exact,
         _lastUpdateTime: state.isPlaying ? performance.now() : null,
       })
       notifySeek()

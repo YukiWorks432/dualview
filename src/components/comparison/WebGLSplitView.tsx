@@ -100,8 +100,18 @@ export function WebGLSplitView({ isVisible, onToggle }: WebGLSplitViewProps) {
       !sourceB ||
       (playback.isPlaying
         ? !isVisualFrameReady(sourceA) || !isVisualFrameReady(sourceB)
-        : !isPausedVisualFrameReady(sourceA, activeClipA, playback.currentTime) ||
-          !isPausedVisualFrameReady(sourceB, activeClipB, playback.currentTime))
+        : !isPausedVisualFrameReady(
+            sourceA,
+            activeClipA,
+            playback.currentTime,
+            playback.onFrameGrid,
+          ) ||
+          !isPausedVisualFrameReady(
+            sourceB,
+            activeClipB,
+            playback.currentTime,
+            playback.onFrameGrid,
+          ))
     ) {
       // 空白区間とシーク待ちで、以前の解析結果を表示し続けない。
       renderer.clear()

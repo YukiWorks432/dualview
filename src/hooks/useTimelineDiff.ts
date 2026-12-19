@@ -7,7 +7,7 @@ import type {
 } from '../lib/media/timelineDiffParallel'
 import { useMediaStore } from '../stores/mediaStore'
 import { usePersistenceStore } from '../stores/persistenceStore'
-import { useTimelineDiffStore } from '../stores/timelineDiffStore'
+import { useTimelineDiffStore, type TimelineDiffResolution } from '../stores/timelineDiffStore'
 import { useTimelineStore } from '../stores/timelineStore'
 import type { TimelineClip } from '../types'
 
@@ -39,11 +39,14 @@ function copyClip(clip: TimelineClip): TimelineClip {
   return { ...clip }
 }
 
-function buildSnapshot(): TimelineDiffSnapshot {
+function buildSnapshot(settings?: {
+  colorThreshold: number
+  resolution: TimelineDiffResolution
+}): TimelineDiffSnapshot {
   const timeline = useTimelineStore.getState()
   const mediaFiles = useMediaStore.getState().files
   const projectId = usePersistenceStore.getState().currentProjectId
-  const analysis = useTimelineDiffStore.getState()
+  const analysis = settings ?? useTimelineDiffStore.getState()
   const clipsA = timeline.tracks.find((track) => track.type === 'a')?.clips.map(copyClip) ?? []
   const clipsB = timeline.tracks.find((track) => track.type === 'b')?.clips.map(copyClip) ?? []
   const usedMediaIds = new Set([...clipsA, ...clipsB].map((clip) => clip.mediaId))
@@ -249,6 +252,14 @@ export function resumeTimelineDiffAnalysis(): void {
   startTimelineDiffAnalysisJob(true)
 }
 
+export function canRestoreTimelineDiffSettings(
+  colorThreshold: number,
+  resolution: TimelineDiffResolution,
+): boolean {
+  const { fingerprint } = buildSnapshot({ colorThreshold, resolution })
+  return useTimelineDiffStore.getState().hasResult(fingerprint)
+}
+
 export function useTimelineDiffLifecycle(): void {
   useEffect(() => {
     let lastFingerprint = buildSnapshot().fingerprint
@@ -286,11 +297,16 @@ export function useTimelineDiffLifecycle(): void {
       if (nextFingerprint !== lastFingerprint) {
         lastFingerprint = nextFingerprint
         cancelActiveJob()
-        useTimelineDiffStore
-          .getState()
-          .invalidate(
-            'Timeline, project, media, or analysis settings changed. Run the comparison again.',
-          )
+        const store = useTimelineDiffStore.getState()
+        store.invalidate(
+          'Timeline, project, media, or analysis settings changed. Run the comparison again.',
+        )
+        if (store.restoreResult(nextFingerprint)) {
+          autoAnalysisArmed = false
+          if (autoAnalysisTimer !== null) clearTimeout(autoAnalysisTimer)
+          autoAnalysisTimer = null
+          return
+        }
       }
 
       scheduleAutoAnalysis()

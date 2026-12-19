@@ -10,7 +10,8 @@ import {
 } from 'lucide-react'
 import { useCallback, useState, useEffect } from 'react'
 
-import { SUPPORTED_MEDIA_ACCEPT, isSupportedMediaFile } from '../../lib/media/fileTypes'
+import { SUPPORTED_MEDIA_ACCEPT } from '../../lib/media/fileTypes'
+import { importLocalFiles } from '../../lib/media/importLocalFiles'
 import { captureMediaImport } from '../../lib/media/importRequest'
 import { captureScreenAsFile, isScreenCaptureSupported } from '../../lib/screenCapture'
 import { cn } from '../../lib/utils'
@@ -90,87 +91,38 @@ export function MediaUpload({ className, onUpload }: MediaUploadProps) {
     async (files: File[], targetTrack: 'a' | 'b' | 'auto' = 'auto') => {
       if (files.length === 0) return
 
-      const request = captureMediaImport()
       const totalFiles = files.length
       setIsUploading(true)
       setError(null)
       setUploadProgress({ current: 0, total: totalFiles })
-
-      const invalidFiles: string[] = []
-
-      // Track cumulative positions for sequential placement
       let nextStartTimeA = 0
       let nextStartTimeB = 0
-      let fileIndex = 0
 
-      while (files.length > 0) {
-        let sourceFile: File | undefined = files.shift()
-        if (!sourceFile) break
-
-        const sourceName = sourceFile.name
-        const currentIndex = fileIndex
-        fileIndex += 1
-
-        // Delivery review intentionally accepts only images and videos.
-        if (!isSupportedMediaFile(sourceFile)) {
-          invalidFiles.push(sourceName)
-          sourceFile = undefined
-          setUploadProgress({ current: fileIndex, total: totalFiles })
-          continue
-        }
-
-        try {
-          setUploadProgress({ current: fileIndex, total: totalFiles })
-          const mediaFile = await addFile(sourceFile, request)
-          sourceFile = undefined
-          if (!isMediaImportCurrent(mediaFile, request)) continue
-          const duration = mediaFile.duration || 10
-
-          // Auto-add to timeline based on target track
-          const trackA = useTimelineStore.getState().tracks.find((t) => t.type === 'a')
-          const trackB = useTimelineStore.getState().tracks.find((t) => t.type === 'b')
-
-          if (targetTrack === 'a' && trackA) {
-            // Add all files to Track A sequentially
-            addClip(trackA.id, mediaFile.id, nextStartTimeA, duration)
-            nextStartTimeA += duration
-          } else if (targetTrack === 'b' && trackB) {
-            // Add all files to Track B sequentially
-            addClip(trackB.id, mediaFile.id, nextStartTimeB, duration)
-            nextStartTimeB += duration
-          } else {
-            // Auto mode: first file to A, second to B
-            if (currentIndex === 0 && trackA) {
-              addClip(trackA.id, mediaFile.id, nextStartTimeA, duration)
-              nextStartTimeA += duration
-            } else if (currentIndex === 1 && trackB) {
-              addClip(trackB.id, mediaFile.id, nextStartTimeB, duration)
-              nextStartTimeB += duration
-            } else if (currentIndex % 2 === 0 && trackA) {
-              addClip(trackA.id, mediaFile.id, nextStartTimeA, duration)
+      try {
+        await importLocalFiles(
+          files,
+          (media, index) => {
+            const duration = media.duration || 10
+            const { tracks, addClip } = useTimelineStore.getState()
+            const trackA = tracks.find((track) => track.type === 'a')
+            const trackB = tracks.find((track) => track.type === 'b')
+            if ((targetTrack === 'a' || (targetTrack === 'auto' && index % 2 === 0)) && trackA) {
+              addClip(trackA.id, media.id, nextStartTimeA, duration)
               nextStartTimeA += duration
             } else if (trackB) {
-              addClip(trackB.id, mediaFile.id, nextStartTimeB, duration)
+              addClip(trackB.id, media.id, nextStartTimeB, duration)
               nextStartTimeB += duration
             }
-          }
-        } catch (error) {
-          sourceFile = undefined
-          console.error('Failed to add file:', error)
-          invalidFiles.push(sourceName)
-        }
+          },
+          (current) => setUploadProgress({ current, total: totalFiles }),
+        )
+      } finally {
+        setIsUploading(false)
+        setUploadProgress({ current: 0, total: 0 })
       }
-
-      if (invalidFiles.length > 0) {
-        setError(`Unsupported files: ${invalidFiles.join(', ')}`)
-        setTimeout(() => setError(null), 5000)
-      }
-
-      setIsUploading(false)
-      setUploadProgress({ current: 0, total: 0 })
       onUpload?.()
     },
-    [addFile, addClip, onUpload],
+    [onUpload],
   )
 
   // General drop handler (auto mode)
