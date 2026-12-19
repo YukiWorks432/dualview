@@ -1,7 +1,7 @@
 import { create, type StateCreator, type StoreApi, type UseBoundStore } from 'zustand'
 
 import { calculateTimelineDuration, sliceClip } from '../lib/media/timeline'
-import { getTimelineFrameRate } from '../lib/media/timelineFrameRate'
+import { getLastFrameTimeBefore, getTimelineFrameRate } from '../lib/media/timelineFrameRate'
 import { DEFAULT_FRAME_RATE, generateId, snapTimeToFrame } from '../lib/utils'
 import type { TimelineTrack, TimelineClip, MediaType, TrackType } from '../types'
 import { useKeyframeStore } from './keyframeStore'
@@ -401,27 +401,29 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
       track.id === trackId ? { ...track, clips: [...track.clips, { mediaId }] } : track,
     )
     const frameRate = getTimelineFrameRate(tracksWithNewClip, files)
-    // Snap the new clip to the frame grid after placement.
+    const addedVideo =
+      tracks.some((track) => track.id === trackId) &&
+      useMediaStore.getState().getFile(mediaId)?.type === 'video'
+    // Rounding down a video's length can exclude its final picture at mixed rates.
     const snappedStart = snapTimeToFrame(startTime, frameRate)
-    const snappedDuration = snapTimeToFrame(clipDuration, frameRate) || clipDuration
+    const placedDuration = addedVideo
+      ? clipDuration
+      : snapTimeToFrame(clipDuration, frameRate) || clipDuration
 
     const clip: TimelineClip = {
       id: generateId(),
       mediaId,
       trackId,
       startTime: snappedStart,
-      endTime: snappedStart + snappedDuration,
+      endTime: snappedStart + placedDuration,
       inPoint: 0,
-      outPoint: snappedDuration,
+      outPoint: placedDuration,
     }
 
     const updatedTracks = tracks.map((t) =>
       t.id === trackId ? { ...t, clips: [...t.clips, clip] } : t,
     )
 
-    const addedVideo =
-      updatedTracks.some((track) => track.id === trackId) &&
-      useMediaStore.getState().getFile(mediaId)?.type === 'video'
     set((state) => ({
       tracks: updatedTracks,
       fitOnVideoPlacement: state.fitOnVideoPlacement || addedVideo,
@@ -1187,7 +1189,7 @@ export const useTimelineStore: TimelineHook = create<TimelineStore>((rawSet, get
     const playback = usePlaybackStore.getState()
     if (duration < state.duration && playback.currentTime >= duration) {
       const { frameRate } = get()
-      playback.seek(Math.max(0, (Math.ceil(duration * frameRate - 0.000001) - 1) / frameRate))
+      playback.seek(Math.max(0, getLastFrameTimeBefore(duration, frameRate)))
     }
   }
   return createTimelineState(set, get, api)

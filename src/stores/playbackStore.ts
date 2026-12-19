@@ -5,6 +5,7 @@
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
+import { getLastFrameTimeBefore } from '../lib/media/timelineFrameRate'
 import { useTimelineStore } from './timelineStore'
 
 interface PlaybackStore {
@@ -73,10 +74,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
 
   const frameRate = () => useTimelineStore.getState().frameRate || 30
   const lastFrameTime = () =>
-    Math.max(
-      0,
-      (Math.ceil(get().getEffectiveDuration() * frameRate() - 0.000001) - 1) / frameRate(),
-    )
+    Math.max(0, getLastFrameTimeBefore(get().getEffectiveDuration(), frameRate()))
 
   const activeLoop = () => {
     const loop = useTimelineStore.getState().loopRegion

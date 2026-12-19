@@ -28,11 +28,16 @@ export function getTimelineFrameRate(
   return frameRate || DEFAULT_FRAME_RATE
 }
 
+export function getLastFrameTimeBefore(time: number, frameRate: number) {
+  return (Math.ceil(time * frameRate - 0.000001) - 1) / frameRate
+}
+
 // Use the source frame whose nominal cell contains the playhead. Clamp the
 // decoder request inside that cell even when container timestamps round across
 // the playhead (for example, 29.97 fps against a 30 fps timeline).
 export function alignVideoFrameTime(
   time: number,
+  outPoint: number,
   frameRate?: number,
   timeResolution?: number,
   firstFrameTime = 0,
@@ -48,5 +53,8 @@ export function alignVideoFrameTime(
   const end =
     Math.floor(((sourceFrame + 1) / frameRate + phase) * timeResolution + 0.000001) / timeResolution
   // Stay clear of a boundary the native decoder might truncate to microseconds.
-  return time < start - 0.000000001 ? start + 0.000002 : Math.min(time, end - 0.000002)
+  return Math.min(
+    outPoint,
+    time < start - 0.000000001 ? start + 0.000002 : Math.min(time, end - 0.000002),
+  )
 }

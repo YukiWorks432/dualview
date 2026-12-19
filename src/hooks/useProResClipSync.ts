@@ -62,14 +62,12 @@ export function useProResClipSync(
           }
 
           const requestedMediaTime = request.onFrameGrid
-            ? Math.min(
+            ? alignVideoFrameTime(
+                mediaTime,
                 clip.outPoint,
-                alignVideoFrameTime(
-                  mediaTime,
-                  media.frameRate,
-                  media.frameTimeResolution,
-                  media.firstFrameTime,
-                ),
+                media.frameRate,
+                media.frameTimeResolution,
+                media.firstFrameTime,
               )
             : mediaTime
           const frame = await sink.getCanvas(requestedMediaTime)

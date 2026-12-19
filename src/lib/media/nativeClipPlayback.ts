@@ -49,14 +49,12 @@ export function syncNativeClipPlayback(
     const target =
       state.isPlaying || !state.onFrameGrid
         ? mediaTime
-        : Math.min(
+        : alignVideoFrameTime(
+            mediaTime,
             clip.outPoint,
-            alignVideoFrameTime(
-              mediaTime,
-              Number(video.dataset.frameRate),
-              Number(video.dataset.frameTimeResolution),
-              Number(video.dataset.firstFrameTime ?? 0),
-            ),
+            Number(video.dataset.frameRate),
+            Number(video.dataset.frameTimeResolution),
+            Number(video.dataset.firstFrameTime ?? 0),
           )
     seekNativeVideoTo(video, target, forceSeek)
     return

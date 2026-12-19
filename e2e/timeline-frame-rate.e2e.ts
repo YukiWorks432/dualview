@@ -89,10 +89,16 @@ test('30 fpsと29.97 fpsの比較で遅い素材の丸められたフレーム�
     return presented === null ? null : Math.round(Number(presented) * 1000)
   }
 
-  for (const [frame, timestamp] of [0, 0, 33, 67, 100, 133, 167].entries()) {
+  // This WebM contains 45 frames at 30000/1001 fps with millisecond timestamps.
+  // At 30 fps the first picture is presented twice, then each remaining picture appears once.
+  const timestamps = [
+    0,
+    ...Array.from({ length: 45 }, (_, index) => Math.round((index * 1001) / 30)),
+  ]
+  for (const [frame, timestamp] of timestamps.entries()) {
     if (frame > 0) await page.keyboard.press('PageDown')
     expect(await playbackTime(page)).toBeCloseTo(frame / 30, 8)
-    await expect.poll(readTimestamp).toBe(timestamp)
+    await expect.poll(readTimestamp, { message: `presented frame ${frame}` }).toBe(timestamp)
   }
 
   await page.evaluate(async () => {
@@ -122,7 +128,9 @@ test('映像の先頭が音声より10 ms遅れる24 fpsの動画を最後まで
   }
 })
 
-test('旧プロジェクトの素材を再指定しても秒単位のクリップ範囲を保持する', async ({ page }) => {
+test('旧プロジェクトのクリップ範囲を保持し、新しいフレームレートで先頭と終端へ移動する', async ({
+  page,
+}) => {
   await openTimeline(page)
   await expect
     .poll(() =>
@@ -193,4 +201,13 @@ test('旧プロジェクトの素材を再指定しても秒単位のクリッ�
     frameRate: 24,
     clip: { startTime: 0.1, endTime: 2.3, inPoint: 0.2, outPoint: 2.4 },
   })
+
+  await page.locator('[data-clip]').click()
+  const timeline = page.locator('[data-timeline-panel]')
+  await timeline.press('End')
+  expect(await playbackTime(page)).toBeCloseTo(55 / 24, 8)
+  await timeline.press('i')
+  expect(await playbackTime(page)).toBeCloseTo(3 / 24, 8)
+  await timeline.press('o')
+  expect(await playbackTime(page)).toBeCloseTo(55 / 24, 8)
 })

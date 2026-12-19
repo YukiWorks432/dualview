@@ -59,14 +59,12 @@ export function isPausedVisualFrameReady(
   const mediaTime = calculateMediaTime(timelineTime, clip)
   if (mediaTime === null) return false
   const expectedMediaTime = onFrameGrid
-    ? Math.min(
+    ? alignVideoFrameTime(
+        mediaTime,
         clip.outPoint,
-        alignVideoFrameTime(
-          mediaTime,
-          Number(source.dataset.frameRate),
-          Number(source.dataset.frameTimeResolution),
-          Number(source.dataset.firstFrameTime ?? 0),
-        ),
+        Number(source.dataset.frameRate),
+        Number(source.dataset.frameTimeResolution),
+        Number(source.dataset.firstFrameTime ?? 0),
       )
     : mediaTime
 
