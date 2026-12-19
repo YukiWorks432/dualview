@@ -152,7 +152,6 @@ const timelineChanges = [
   ['zoom', () => timeline.getState().setZoom(2)],
   ['playbackSpeed', () => timeline.getState().setPlaybackSpeed(0.5)],
   ['loopRegion', () => timeline.getState().setLoopOut()],
-  ['frameRate', () => timeline.setState({ frameRate: 60 })],
   ['markers', () => timeline.getState().addMarker('Review')],
   ['snapEnabled', () => timeline.getState().toggleSnap()],
   ['snapThreshold', () => timeline.getState().setSnapThreshold(0.25)],
@@ -178,6 +177,13 @@ describe('保存項目の単独変更と復元', () => {
     const record = await autosave()
     expect(JSON.parse(record.timelineState)[key]).toEqual(expected)
     expect((await restore(record)).timeline[key]).toEqual(expected)
+  })
+
+  it('frameRate を保存し、読み込み時は配置された素材から再計算する', async () => {
+    timeline.setState({ frameRate: 60 })
+    const record = await autosave()
+    expect(JSON.parse(record.timelineState).frameRate).toBe(60)
+    expect((await restore(record)).timeline.frameRate).toBe(30)
   })
 
   it('継続時間だけの変更も保存対象として検知する', async () => {

@@ -5,6 +5,7 @@ import {
   type PresentedVideoFrame,
 } from './presentedVideoFrame'
 import { calculateMediaTime } from './timeline'
+import { alignVideoFrameTime } from './timelineFrameRate'
 
 export type VideoFrameElement = HTMLVideoElement | HTMLCanvasElement
 export type VisualFrameElement = VideoFrameElement | HTMLImageElement
@@ -53,9 +54,19 @@ export function isPausedVisualFrameReady(
   source: VisualFrameElement,
   clip: TimelineClip,
   timelineTime: number,
+  onFrameGrid: boolean,
 ): boolean {
-  const expectedMediaTime = calculateMediaTime(timelineTime, clip)
-  if (expectedMediaTime === null) return false
+  const mediaTime = calculateMediaTime(timelineTime, clip)
+  if (mediaTime === null) return false
+  const expectedMediaTime = onFrameGrid
+    ? alignVideoFrameTime(
+        mediaTime,
+        clip.outPoint,
+        Number(source.dataset.frameRate),
+        Number(source.dataset.frameTimeResolution),
+        Number(source.dataset.firstFrameTime ?? 0),
+      )
+    : mediaTime
 
   // 提示通知を使わないプレビューは、デコード済みの素材・クリップ・時刻を確認する。
   if (source instanceof HTMLVideoElement && source.dataset.framePresentedSupported !== 'true') {

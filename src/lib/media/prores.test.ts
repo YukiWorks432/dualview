@@ -47,4 +47,28 @@ describe('video probe ownership', () => {
     )
     expect(harness.dispose).toHaveBeenCalledOnce()
   })
+
+  it('keeps the frame rate unset when a video has no distinct frame timestamps', async () => {
+    harness.canRead.mockResolvedValue(true)
+    harness.track.mockResolvedValue({
+      getCodec: async () => 'avc',
+      getDisplayWidth: async () => 64,
+      getDisplayHeight: async () => 64,
+      getDurationFromMetadata: async () => 1 / 30,
+      canBeTransparent: async () => false,
+      canDecode: async () => true,
+      computeFrameRateMetrics: async () => ({
+        underlyingFrameRate: null,
+        bestGuessFrameRate: 90_000,
+        frameRateIsConstant: true,
+        probedPacketCount: 1,
+      }),
+      getTimeResolution: async () => 90_000,
+    })
+
+    const result = await probeVideoFile(new File(['video'], 'single-frame.mp4'))
+    expect(result.duration).toBeCloseTo(1 / 30)
+    expect(result.frameRate).toBeUndefined()
+    expect(result.frameTimeResolution).toBeUndefined()
+  })
 })

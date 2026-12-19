@@ -14,6 +14,7 @@ const clip: TimelineClip = {
   speed: 2,
 }
 const state: ClipPlaybackState = {
+  onFrameGrid: false,
   currentTime: 3,
   isPlaying: false,
   playbackSpeed: 1,
@@ -22,6 +23,7 @@ const state: ClipPlaybackState = {
 }
 function makeVideo() {
   const video = {
+    dataset: {} as DOMStringMap,
     paused: true,
     seeking: false,
     currentTime: 0,
