@@ -1,5 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 
+import { countPlaybackRender } from '@/lib/playbackRenderDiagnostic'
+
 import { Header } from './components/layout/Header'
 import { Sidebar } from './components/layout/Sidebar'
 import { ImportActivity } from './components/media/ImportActivity'
@@ -15,7 +17,6 @@ import { useKeyboardShortcutsHelp } from './hooks/useKeyboardShortcutsHelp'
 import { useTimelineDiffLifecycle } from './hooks/useTimelineDiff'
 import { importLocalFiles } from './lib/media/importLocalFiles'
 import { captureDroppedHandles } from './lib/media/localReference'
-import { countPlaybackRender } from './lib/playbackRenderDiagnostic'
 import { captureCanvasScreenshot, downloadBlob } from './lib/screenshotExport'
 import { useHistoryStore } from './stores/historyStore'
 import { usePersistenceStore } from './stores/persistenceStore'
