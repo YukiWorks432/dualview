@@ -1,5 +1,3 @@
-import { resolve } from 'node:path'
-
 import { chromium, expect } from '@playwright/test'
 import { preview } from 'vite'
 
@@ -11,7 +9,7 @@ if (!fileA || !fileB || !builds.length || !Number.isInteger(repeats) || repeats 
 
 async function runTrial(browser, outDir, mode) {
   const server = await preview({
-    build: { outDir: resolve(outDir) },
+    build: { outDir },
     preview: { host: '127.0.0.1', port: 4180, strictPort: true, open: false },
   })
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
@@ -31,7 +29,13 @@ async function runTrial(browser, outDir, mode) {
     const cancel = page.getByTitle('Cancel A/B analysis', { exact: true })
     await cancel.click({ timeout: 30_000 })
     await expect(cancel).toBeHidden({ timeout: 30_000 })
-    await page.getByRole('tab', { name: `${mode} comparison mode`, exact: true }).click()
+    const modeTab = page.getByRole('tab', { name: `${mode} comparison mode`, exact: true })
+    await modeTab.click()
+    await expect(modeTab).toHaveAttribute('aria-selected', 'true')
+    // Mode selection and imports both schedule IndexedDB auto-saves.
+    await expect(page.getByText('Saved locally', { exact: true })).toBeVisible({
+      timeout: 30_000,
+    })
     await expect(page.locator('video[data-track]')).toHaveCount(2)
     await page.waitForFunction(() => {
       const videos = Array.from(document.querySelectorAll('video[data-track]'))
@@ -120,6 +124,7 @@ async function runTrial(browser, outDir, mode) {
     await toggle.click()
 
     await page.getByTitle('Go to start (Home)', { exact: true }).click()
+    // This window spans the 20 clicks, including async redraws that finish between them.
     const before = await page.evaluate(() => ({ ...window.__dualviewRenderCounts }))
     const nextFrame = page.getByTitle('Next frame (→)', { exact: true })
     for (let step = 0; step < 20; step++) await nextFrame.click()
