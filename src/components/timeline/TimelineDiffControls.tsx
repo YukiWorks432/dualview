@@ -6,13 +6,9 @@ import {
   resumeTimelineDiffAnalysis,
   startTimelineDiffAnalysis,
 } from '../../hooks/useTimelineDiff'
-import {
-  buildTimelineDiffSegments,
-  findNextTimelineDiffSegment,
-} from '../../lib/media/timelineDiff'
+import { buildTimelineDiffSegments } from '../../lib/media/timelineDiff'
 import { navigateTimelineDiffHighlight } from '../../lib/media/timelineDiffNavigation'
 import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParallel'
-import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
@@ -41,7 +37,6 @@ function statusLabel(status: string): string {
 
 export function TimelineDiffControls() {
   const tracks = useTimelineStore((state) => state.tracks)
-  const currentTime = usePlaybackStore((state) => state.currentTime)
   const canResume = useTimelineDiffStore((state) => state.canResume)
   const activeColor = useTimelineDiffStore((state) => state.colorThreshold)
   const activeResolution = useTimelineDiffStore((state) => state.resolution)
@@ -74,68 +69,72 @@ export function TimelineDiffControls() {
       buildTimelineDiffSegments(unconfirmedTimelineDiffFrames(preview, completed), areaThreshold),
     [preview, completed, areaThreshold],
   )
-  const segments = useMemo(() => confirmed.concat(provisional), [confirmed, provisional])
+  const hasHighlights = confirmed.length > 0 || provisional.length > 0
   const canAnalyze =
     (tracks.find((track) => track.type === 'a')?.clips.length ?? 0) > 0 &&
     (tracks.find((track) => track.type === 'b')?.clips.length ?? 0) > 0
   const isRunning = status === 'analyzing' || status === 'cancelling'
-  const nextSegment = useMemo(
-    () => findNextTimelineDiffSegment(segments, currentTime, 'next'),
-    [segments, currentTime],
-  )
-  const previousSegment = useMemo(
-    () => findNextTimelineDiffSegment(segments, currentTime, 'previous'),
-    [segments, currentTime],
-  )
 
   return (
     <div
       data-marquee-ignore
-      className="h-9 shrink-0 px-2 flex items-center gap-2 border-b border-border bg-surface text-[10px] whitespace-nowrap"
+      role="group"
+      aria-label="Timeline difference controls"
+      className="flex shrink-0 flex-col gap-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap min-[640px]:h-9 min-[640px]:flex-row min-[640px]:items-center min-[640px]:gap-2 min-[640px]:py-0"
     >
-      <div className="flex shrink-0 items-center gap-2 [&>*]:shrink-0">
-        <span className="font-medium text-text-secondary">A/B difference</span>
-        <span className="text-text-muted" title={message ?? undefined}>
-          {statusLabel(status)}
-          {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
-        </span>
-        {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
-        {canResume && (
-          <button
-            onClick={resumeTimelineDiffAnalysis}
-            className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary hover:bg-surface-hover"
-            title="Continue with the applied settings and reuse verified intervals"
-          >
-            <Play className="h-3 w-3" /> Resume
-          </button>
-        )}
-        {isRunning ? (
-          <button
-            onClick={cancelTimelineDiffAnalysis}
-            disabled={status === 'cancelling'}
-            className="surface-control ui-radius-sm inline-flex h-6 items-center gap-1 border px-2 text-text-secondary disabled:opacity-50"
-            title="Cancel A/B analysis"
-          >
-            <Square className="h-3 w-3" /> Cancel
-          </button>
-        ) : !changed ? (
-          <button
-            onClick={startTimelineDiffAnalysis}
-            disabled={!canAnalyze}
-            className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-            title={
-              canAnalyze
-                ? 'Analyze all displayed A/B frame intervals'
-                : 'Add a clip to both A and B tracks'
-            }
-          >
-            <Play className="h-3 w-3" /> Analyze
-          </button>
-        ) : null}
-        <span className="inline-flex items-center gap-1">
+      <div className="flex min-w-0 items-center gap-2 min-[640px]:shrink-0">
+        <div
+          role="group"
+          aria-label="Analysis actions"
+          className="flex min-w-0 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
+        >
+          <span className="font-medium text-text-secondary">A/B difference</span>
+          <span className="text-text-muted" title={message ?? undefined}>
+            {statusLabel(status)}
+            {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
+          </span>
+          {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
+          {canResume && (
+            <button
+              onClick={resumeTimelineDiffAnalysis}
+              className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary hover:bg-surface-hover"
+              title="Continue with the applied settings and reuse verified intervals"
+            >
+              <Play className="h-3 w-3" /> Resume
+            </button>
+          )}
+          {isRunning ? (
+            <button
+              onClick={cancelTimelineDiffAnalysis}
+              disabled={status === 'cancelling'}
+              className="surface-control ui-radius-sm inline-flex h-6 items-center gap-1 border px-2 text-text-secondary disabled:opacity-50"
+              title="Cancel A/B analysis"
+            >
+              <Square className="h-3 w-3" /> Cancel
+            </button>
+          ) : !changed ? (
+            <button
+              onClick={startTimelineDiffAnalysis}
+              disabled={!canAnalyze}
+              className="surface-control-elevation ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-2 text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+              title={
+                canAnalyze
+                  ? 'Analyze all displayed A/B frame intervals'
+                  : 'Add a clip to both A and B tracks'
+              }
+            >
+              <Play className="h-3 w-3" /> Analyze
+            </button>
+          ) : null}
+        </div>
+        <div
+          role="group"
+          aria-label="Highlighted interval navigation"
+          className="ml-auto inline-flex shrink-0 items-center gap-1"
+        >
           <button
             onClick={() => navigateTimelineDiffHighlight('previous')}
-            disabled={!previousSegment}
+            disabled={!hasHighlights}
             className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
             title="Previous highlighted interval (Alt+↑)"
             aria-keyshortcuts="Alt+ArrowUp"
@@ -145,7 +144,7 @@ export function TimelineDiffControls() {
           </button>
           <button
             onClick={() => navigateTimelineDiffHighlight('next')}
-            disabled={!nextSegment}
+            disabled={!hasHighlights}
             className="surface-control ui-radius-sm inline-flex h-6 w-6 items-center justify-center border text-text-secondary disabled:opacity-40"
             title="Next highlighted interval (Alt+↓)"
             aria-keyshortcuts="Alt+ArrowDown"
@@ -153,9 +152,13 @@ export function TimelineDiffControls() {
           >
             <ArrowRight className="h-3 w-3" />
           </button>
-        </span>
+        </div>
       </div>
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0">
+      <div
+        role="group"
+        aria-label="Analysis settings"
+        className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
+      >
         {provisional.length > 0 && (
           <span
             className="text-text-secondary"
