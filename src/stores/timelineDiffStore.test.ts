@@ -105,3 +105,39 @@ it('does not show 100 percent until the worker confirms completion', () => {
   useTimelineDiffStore.getState().finishAnalysis('long-comparison', 'complete')
   expect(useTimelineDiffStore.getState().progress).toBe(100)
 })
+
+it('retains the five most recently used results and applies the current area threshold on restore', () => {
+  const store = useTimelineDiffStore.getState()
+  const frame = {
+    startTime: 0,
+    endTime: 1,
+    sampleTime: 0.5,
+    status: 'compared' as const,
+    differenceRate: 0.5,
+    clipAId: 'a',
+    clipBId: 'b',
+  }
+  const finish = (index: number) => {
+    const id = `cache-${index}`
+    store.beginAnalysis(id, id)
+    store.appendFrames(id, [frame], 1, 1)
+    store.finishAnalysis(id, 'complete')
+    store.invalidate()
+  }
+
+  for (let index = 1; index <= 5; index++) finish(index)
+  expect(store.restoreResult('cache-1')).toBe(true)
+  store.invalidate()
+  finish(6)
+  expect(store.restoreResult('cache-2')).toBe(false)
+  store.setAreaThreshold(0.6)
+  for (const index of [1, 3, 4, 5, 6]) {
+    expect(store.restoreResult(`cache-${index}`)).toBe(true)
+    expect(useTimelineDiffStore.getState()).toMatchObject({
+      status: 'complete',
+      frames: [frame],
+      segments: [],
+    })
+    store.invalidate()
+  }
+})
