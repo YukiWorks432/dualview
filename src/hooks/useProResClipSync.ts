@@ -62,7 +62,12 @@ export function useProResClipSync(
 
           const requestedMediaTime = Math.min(
             clip.outPoint,
-            alignVideoFrameTime(mediaTime, media.frameRate, media.frameTimeResolution),
+            alignVideoFrameTime(
+              mediaTime,
+              media.frameRate,
+              media.frameTimeResolution,
+              media.firstFrameTime,
+            ),
           )
           const frame = await sink.getCanvas(requestedMediaTime)
           if (disposed || !frame || !requestGate.isCurrent(request.generation)) continue

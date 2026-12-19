@@ -231,6 +231,7 @@ export interface MediaFile {
   frameRate?: number
   variableFrameRate?: boolean
   frameTimeResolution?: number
+  firstFrameTime?: number
   playbackBackend?: 'native' | 'mediabunny'
   hasAlpha?: boolean
 }

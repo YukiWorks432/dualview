@@ -11,6 +11,7 @@ export interface VideoProbeResult {
   frameRate?: number
   variableFrameRate?: boolean
   frameTimeResolution?: number
+  firstFrameTime?: number
 }
 
 let proResRegistration: Promise<void> | null = null
@@ -104,10 +105,14 @@ export async function probeVideoFile(
     const frameRate =
       metrics?.underlyingFrameRate ??
       (metrics?.frameRateIsConstant === false ? metrics.bestGuessFrameRate : undefined)
-    const frameTimeResolution =
+    const [frameTimeResolution, firstVideoTimestamp, firstInputTimestamp] =
       frameRate !== undefined && metrics?.frameRateIsConstant
-        ? await track.getTimeResolution().catch(() => undefined)
-        : undefined
+        ? await Promise.all([
+            track.getTimeResolution().catch(() => undefined),
+            track.getFirstTimestamp().catch(() => 0),
+            codec === 'prores' ? 0 : input.getFirstTimestamp().catch(() => 0),
+          ])
+        : [undefined, 0, 0]
     signal?.throwIfAborted()
     const hasFrameRate = frameRate !== undefined && Number.isFinite(frameRate) && frameRate > 0
 
@@ -115,6 +120,7 @@ export async function probeVideoFile(
       codec,
       frameRate: hasFrameRate ? frameRate : undefined,
       frameTimeResolution,
+      firstFrameTime: firstVideoTimestamp - Math.max(0, firstInputTimestamp),
       variableFrameRate: hasFrameRate ? metrics?.underlyingFrameRate === null : undefined,
       duration,
       width,

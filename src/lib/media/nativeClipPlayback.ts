@@ -53,6 +53,7 @@ export function syncNativeClipPlayback(
             mediaTime,
             Number(video.dataset.frameRate),
             Number(video.dataset.frameTimeResolution),
+            Number(video.dataset.firstFrameTime ?? 0),
           ),
         )
     seekNativeVideoTo(video, target, forceSeek)

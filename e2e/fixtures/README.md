@@ -178,3 +178,13 @@ removed that highlight without decoding again. Content and compression can requi
 The suite also logs time from `Analyze` to completion for both resolutions of the 96-frame 1280×720
 pattern. One local run recorded 7.48 seconds at standard resolution and 7.47 seconds at full resolution.
 Timing depends on the browser and machine.
+
+`delayed-24fps.mp4` は、音声に対して映像が10 ms遅れて始まる24 fpsの6フレーム素材です。
+
+```bash
+ffmpeg -f lavfi -i 'testsrc2=size=64x64:rate=24:duration=0.25' \
+  -f lavfi -i 'sine=sample_rate=48000:duration=0.25' \
+  -vf 'settb=AVTB,setpts=PTS+10000' -enc_time_base:v 1/24000 -fps_mode passthrough \
+  -c:v libx264 -threads:v 1 -c:a aac \
+  -movflags frag_keyframe+delay_moov+default_base_moof -video_track_timescale 24000 delayed-24fps.mp4
+```

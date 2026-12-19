@@ -18,6 +18,24 @@ function playbackTime(page: Page) {
   })
 }
 
+async function observePresentedFrames(page: Page) {
+  await page.addInitScript(() => {
+    const observed = new WeakSet<HTMLVideoElement>()
+    const observer = new MutationObserver(() => {
+      for (const video of document.querySelectorAll<HTMLVideoElement>('video[data-track]')) {
+        if (observed.has(video)) continue
+        observed.add(video)
+        const onFrame: VideoFrameRequestCallback = (_time, frame) => {
+          video.dataset.presentedTime = String(frame.mediaTime)
+          if (video.isConnected) video.requestVideoFrameCallback(onFrame)
+        }
+        video.requestVideoFrameCallback(onFrame)
+      }
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  })
+}
+
 test('10 fpsの動画は20回目のフレーム送りで青に切り替わる', async ({ page }) => {
   await openTimeline(page)
   await upload(page, 'Media A', 'playback-colors.webm')
@@ -30,39 +48,53 @@ test('10 fpsの動画は20回目のフレーム送りで青に切り替わる', 
 })
 
 test('10 fpsと24 fpsを混在させても24 fpsの全フレームを通る', async ({ page }) => {
+  await observePresentedFrames(page)
   await openTimeline(page)
   await upload(page, 'Media A', 'long-quality-high.webm')
   await upload(page, 'Media B', 'split-a.mp4')
   await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
   await page.locator('[data-timeline-panel]').focus()
-  const video = page.locator('video[data-track="a"]').first()
-  await video.evaluate((element: HTMLVideoElement) => {
-    const observe: VideoFrameRequestCallback = (_time, frame) => {
-      element.dataset.presentedTime = String(frame.mediaTime)
-      if (element.isConnected) element.requestVideoFrameCallback(observe)
-    }
-    element.requestVideoFrameCallback(observe)
-  })
-  const times = [await playbackTime(page)]
-  for (let frame = 1; frame < 96; frame++) {
-    await page.keyboard.press('PageDown')
-    times.push(await playbackTime(page))
-    if (frame <= 5) {
-      // The WebM fixture stores its picture timestamps to millisecond precision.
-      const expected = [0.042, 0.083, 0.125, 0.167, 0.208][frame - 1]
-      await expect
-        .poll(async () => Number(await video.getAttribute('data-presented-time')))
-        .toBeCloseTo(expected, 3)
-    }
+
+  const readPresented = () =>
+    page.evaluate(() =>
+      ['a', 'b'].map((track) => {
+        const time = document.querySelector<HTMLVideoElement>(`video[data-track="${track}"]`)
+          ?.dataset.presentedTime
+        return time === undefined ? null : Math.round(Number(time) * 1000)
+      }),
+    )
+
+  for (let frame = 0; frame < 96; frame++) {
+    if (frame > 0) await page.keyboard.press('PageDown')
+    expect(await playbackTime(page)).toBeCloseTo(frame / 24, 8)
+    // The 24 fps WebM stores its picture timestamps to millisecond precision.
+    // The 10 fps MP4 holds each picture for 100 ms.
+    const aTimestampMs = Math.round((frame * 1000) / 24)
+    const bTimestampMs = Math.floor((frame * 10) / 24) * 100
+    await expect
+      .poll(readPresented, { message: `presented frame ${frame}`, intervals: [10, 25, 50, 100] })
+      .toEqual([aTimestampMs, bTimestampMs])
   }
-  expect(times.map((time) => Math.round(time * 24))).toEqual(
-    Array.from({ length: 96 }, (_, i) => i),
-  )
-  expect(times[1]).toBeCloseTo(1 / 24, 8)
-  expect(times.at(-1)).toBeCloseTo(95 / 24, 8)
-  expect([...new Set(times.map((time) => Math.floor(time * 10)))]).toEqual(
-    Array.from({ length: 40 }, (_, i) => i),
-  )
+})
+
+test('映像の先頭が音声より10 ms遅れる24 fpsの動画を最後までコマ送りできる', async ({ page }) => {
+  await observePresentedFrames(page)
+  await openTimeline(page)
+  await upload(page, 'Media A', 'delayed-24fps.mp4')
+  await page.locator('[data-timeline-panel]').focus()
+  const video = page.locator('video[data-track="a"]')
+  const timestamps = [10, 52, 93, 135, 177, 218]
+
+  for (const [frame, timestamp] of timestamps.entries()) {
+    if (frame > 0) await page.keyboard.press('PageDown')
+    expect(await playbackTime(page)).toBeCloseTo(frame / 24, 8)
+    await expect
+      .poll(async () => {
+        const presented = await video.getAttribute('data-presented-time')
+        return presented === null ? null : Math.round(Number(presented) * 1000)
+      })
+      .toBe(timestamp)
+  }
 })
 
 test('旧プロジェクトの素材を再指定しても秒単位のクリップ範囲を保持する', async ({ page }) => {

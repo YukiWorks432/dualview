@@ -107,6 +107,7 @@ export async function prepareMediaFile(
         mediaFile.frameRate = probe.frameRate
         mediaFile.variableFrameRate = probe.variableFrameRate
         mediaFile.frameTimeResolution = probe.frameTimeResolution
+        mediaFile.firstFrameTime = probe.firstFrameTime
         mediaFile.playbackBackend = probe.codec === 'prores' ? 'mediabunny' : 'native'
         mediaFile.hasAlpha = probe.hasAlpha
         mediaFile.duration = probe.duration

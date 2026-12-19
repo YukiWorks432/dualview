@@ -1,8 +1,8 @@
 import { create, type StateCreator, type StoreApi, type UseBoundStore } from 'zustand'
 
 import { calculateTimelineDuration, sliceClip } from '../lib/media/timeline'
-import { DEFAULT_TIMELINE_FRAME_RATE, getTimelineFrameRate } from '../lib/media/timelineFrameRate'
-import { generateId, snapTimeToFrame } from '../lib/utils'
+import { getTimelineFrameRate } from '../lib/media/timelineFrameRate'
+import { DEFAULT_FRAME_RATE, generateId, snapTimeToFrame } from '../lib/utils'
 import type { TimelineTrack, TimelineClip, MediaType, TrackType } from '../types'
 import { useKeyframeStore } from './keyframeStore'
 import { useMediaStore } from './mediaStore'
@@ -235,7 +235,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
   selectedClipIds: [],
   playbackSpeed: 1,
   loopRegion: null,
-  frameRate: DEFAULT_TIMELINE_FRAME_RATE,
+  frameRate: DEFAULT_FRAME_RATE,
   markers: [],
   shuttleSpeed: 0,
   snapEnabled: true,
@@ -403,7 +403,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => ({
     const frameRate = getTimelineFrameRate(tracksWithNewClip, files)
     // Snap the new clip to the frame grid after placement.
     const snappedStart = snapTimeToFrame(startTime, frameRate)
-    const snappedDuration = snapTimeToFrame(clipDuration, frameRate)
+    const snappedDuration = snapTimeToFrame(clipDuration, frameRate) || clipDuration
 
     const clip: TimelineClip = {
       id: generateId(),

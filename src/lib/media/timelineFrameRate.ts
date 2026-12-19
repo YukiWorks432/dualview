@@ -1,6 +1,5 @@
 import type { MediaFile, TimelineTrack } from '../../types'
-
-export const DEFAULT_TIMELINE_FRAME_RATE = 30
+import { DEFAULT_FRAME_RATE } from '../utils'
 
 type ClipRateTrack = Pick<TimelineTrack, 'type'> & { clips: readonly { mediaId: string }[] }
 type VideoRate = Pick<MediaFile, 'id' | 'type' | 'frameRate'>
@@ -26,14 +25,25 @@ export function getTimelineFrameRate(
       frameRate = Math.max(frameRate, rates.get(clip.mediaId) ?? 0)
     }
   }
-  return frameRate || DEFAULT_TIMELINE_FRAME_RATE
+  return frameRate || DEFAULT_FRAME_RATE
 }
 
-// A container can round a CFR picture timestamp to its own, coarser time grid.
-// Seek through the rounding at nominal frame boundaries while keeping the clock intact.
-export function alignVideoFrameTime(time: number, frameRate?: number, timeResolution?: number) {
+// A frame can begin inside its nominal timeline cell because of its start
+// phase or the container's timestamp grid. Keep the playhead on that grid.
+export function alignVideoFrameTime(
+  time: number,
+  frameRate?: number,
+  timeResolution?: number,
+  firstFrameTime = 0,
+) {
   if (!frameRate || !timeResolution || timeResolution <= 2 * frameRate) return time
   const boundary = Math.round(time * frameRate) / frameRate
   if (Math.abs(boundary - time) > 0.000001) return time
-  return Math.max(time, Math.ceil(boundary * timeResolution - 0.000001) / timeResolution)
+  const phase = Math.max(
+    0,
+    firstFrameTime - Math.floor(firstFrameTime * frameRate + 0.000001) / frameRate,
+  )
+  const timestamp = Math.ceil((boundary + phase) * timeResolution - 0.000001) / timeResolution
+  // Some native decoders truncate the seek value to whole microseconds.
+  return timestamp > time + 0.000000001 ? timestamp + 0.000002 : time
 }

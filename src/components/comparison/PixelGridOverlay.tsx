@@ -371,6 +371,7 @@ export function PixelGridOverlay() {
         ref={videoARef}
         data-frame-rate={mediaA.frameRate}
         data-frame-time-resolution={mediaA.frameTimeResolution}
+        data-first-frame-time={mediaA.firstFrameTime}
         src={mediaA?.type === 'video' ? mediaA.url : undefined}
         style={{
           position: 'absolute',

@@ -63,6 +63,7 @@ export function isPausedVisualFrameReady(
       mediaTime,
       Number(source.dataset.frameRate),
       Number(source.dataset.frameTimeResolution),
+      Number(source.dataset.firstFrameTime ?? 0),
     ),
   )
 
