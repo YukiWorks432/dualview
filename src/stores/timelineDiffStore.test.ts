@@ -126,6 +126,8 @@ it('retains the five most recently used results and applies the current area thr
   }
 
   for (let index = 1; index <= 5; index++) finish(index)
+  store.beginAnalysis('unfinished', 'unfinished')
+  store.invalidate()
   expect(store.restoreResult('cache-1')).toBe(true)
   store.invalidate()
   finish(6)

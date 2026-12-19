@@ -143,7 +143,7 @@ export function TimelineDiffControls() {
       ) : null}
       <label
         className="flex items-center gap-1 text-text-muted"
-        title="Pixel color threshold. Changes require analysis."
+        title="Pixel color threshold. Apply to analyze or restore a matching result."
       >
         Pixel{' '}
         <Slider
@@ -175,7 +175,7 @@ export function TimelineDiffControls() {
       </label>
       <label
         className="flex items-center gap-1 text-text-muted"
-        title="Resolution changes require analysis."
+        title="Apply the resolution to analyze or restore a matching result."
       >
         Resolution
         <Select
