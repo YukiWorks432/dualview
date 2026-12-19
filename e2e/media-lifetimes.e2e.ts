@@ -393,23 +393,30 @@ test('画面全体へのドロップは取り込めた順で A/B に配置する
     await videoFixture('long-quality-low.webm'),
   ])
   await expect(page.getByRole('alert').filter({ hasText: 'notes.txt' })).toBeVisible()
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
-        const { useMediaStore } = await import('/src/stores/mediaStore.ts')
-        return useTimelineStore
-          .getState()
-          .tracks.map((track) => [
-            track.type,
-            track.clips.map((clip) => useMediaStore.getState().getFile(clip.mediaId)?.name),
-          ])
-      }),
-    )
-    .toEqual([
-      ['a', ['long-quality-high.webm']],
-      ['b', ['long-quality-low.webm']],
-    ])
+  await expect(page.locator('[data-track-id="track-a"] [data-clip]')).toContainText(
+    'long-quality-high.webm',
+  )
+  await expect(page.locator('[data-track-id="track-b"] [data-clip]')).toContainText(
+    'long-quality-low.webm',
+  )
+})
+
+test('残りの読み込みを中止しても非対応ファイルの通知を保持する', async ({ page }) => {
+  await holdImages(page)
+  await openApp(page)
+  await dropFiles(page, [unsupportedFile, uploadFile])
+  const activity = page.getByRole('region', { name: '素材の読み込み' })
+  const cancel = activity.getByRole('button', { name: 'すべて中止' })
+  await expect(cancel).toBeVisible()
+  await expect(activity.getByRole('alert')).toContainText('notes.txt')
+  await cancel.click()
+  await expect(cancel).toHaveCount(0)
+  await expect(activity.getByRole('alert')).toContainText('notes.txt')
+  await expect.poll(() => snapshot(page)).toEqual({ files: [], clips: [] })
+
+  await page.evaluate(() => window.__mediaLifetime.release())
+  await dropFiles(page, [uploadFile], 'section[aria-label="素材の読み込み"]')
+  await expect(page.locator('[data-clip]')).toContainText(uploadFile.name)
 })
 
 test('壊れた動画のドロップを通知し、後続ファイルを取り込む', async ({ page }) => {

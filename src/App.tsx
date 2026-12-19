@@ -280,12 +280,12 @@ export default function App() {
 
   return (
     <SurfaceProvider value={1}>
-      <ImportActivity />
       <div
         className="surface-wash h-screen flex flex-col overflow-hidden"
         onDrop={handleDrop}
         onDragOver={handleDragOver}
       >
+        <ImportActivity />
         <Header
           onExport={() => setIsExportOpen(true)}
           onShowShortcuts={shortcutsHelp.open}
