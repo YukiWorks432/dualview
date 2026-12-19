@@ -268,7 +268,7 @@ Fullでは各1試行で全90区間の結果が一致した。短い区間では�
 
 ### 素材と試作条件
 
-基点は `b15f68c`、Mediabunny 1.66.8。Linux 6.18.64、AMD EPYC 9V74、CPUクォータ4コア、Playwright Chromium 156.0.8078.4で確認した。GPUデバイスは利用できなかった。
+基点は `b15f68c`、Mediabunny 1.66.8。[計測した試作の固定コミット](https://github.com/YukiWorks432/dualview/commit/79ca22667598951bb9ebc6c2de403f9a7f91ca12)から同じWorkerをビルドできる。Linux 6.18.64、AMD EPYC 9V74、CPUクォータ4コア、Playwright Chromium 156.0.8078.4で確認した。GPUデバイスは利用できなかった。
 
 FFmpeg 7.1.5の `testsrc2` で、音声なし・30 fps・2秒の素材をA/B各1本生成した。Bの時刻1.0秒の1フレームに画面の幅1/4・高さ1/2の白い矩形を入れた。全て標準解像度、トリムなし、A/Bとも0秒から比較した。
 
@@ -287,7 +287,7 @@ FFmpeg 7.1.5の `testsrc2` で、音声なし・30 fps・2秒の素材をA/B各1
 
 8bitと10bitの両方で、2秒のデコード前確認が `unsupported` になった。この環境では段階縮小、共有面の読み出し、CRAからの分割デコードを比較できない。採用判断はGPUを使えるWindows環境での確認まで保留する。
 
-同じ素材のMP4をMediabunnyで読み取ると、時刻0秒のIDR（NAL type 20）と1秒のCRA（NAL type 21）のどちらも `EncodedPacket.type` と `InputVideoTrack.determinePacketType()` は `key` と返した。公開APIのキーパケット判定だけで両者を区別することはできない。公開APIで得られる `getDecoderConfig().description` のHEVCデコーダー設定からNAL長のフィールド幅を読み、メタデータ専用取得を使わずに `EncodedPacket.data` の映像NALヘッダーを検査すると、このMP4のIDRとCRAを区別できた。 8bitの素材では、CRAの後にデコード順で現れるRASL（NAL type 8）の提示時刻が0.967秒だった。IDRに限定する案を採る場合は、この検査と、分割点の前後を含む全区間の照合が必要になる。
+同じ素材のMP4をMediabunnyで読み取ると、時刻0秒のIDR（NAL type 20）と1秒のCRA（NAL type 21）のどちらも `EncodedPacket.type` と `InputVideoTrack.determinePacketType()` は `key` と返した。公開APIのキーパケット判定だけで両者を区別することはできない。公開APIで得られる `getDecoderConfig().description` のHEVCデコーダー設定からNAL長のフィールド幅を読み、メタデータ専用取得を使わずに `EncodedPacket.data` の映像NALヘッダーを検査すると、このMP4のIDRとCRAを区別できた。8bitの素材では、CRAの後にデコード順で現れるRASL（NAL type 8）の提示時刻が0.967秒だった。IDRに限定する案を採る場合は、この検査と、分割点の前後を含む全区間の照合が必要になる。
 
 ### DCI 4K、VP9、AV1
 
@@ -307,4 +307,18 @@ FFmpeg 7.1.5の `testsrc2` で、音声なし・30 fps・2秒の素材をA/B各1
 
 個別の内訳計測で、どの素材でもA/B合計120枚の段階縮小を確認した。DCIは60回の画素読み出しで、A/Bの画素を共有面から取得できた。VP9とAV1は120回で、A/B別々の読み出しだった。試作の共有面を使う経路は規則的な提示時刻を要求する。30 fpsのWebMはミリ秒単位に丸められるため、今回の素材ではその条件を満たさなかった。
 
-DCIの段階縮小と共有面の読み出し、VP9・AV1の段階縮小には短尺で効果があった。300秒に単純換算すると、この環境では1試行あたり約15–21分に相当する。300秒の各条件5回の測定と、GPUを使った環境での確認は未実施。長尺の全区間一致とメモリーの上限を確認するまで、製品への採用判断は保留する。
+DCIの23.5%短縮は段階縮小と共有面読み出しを組み合わせた条件で計測した値であり、各処理の寄与は未計測。VP9・AV1では個別読み出しのまま段階縮小で短縮した。300秒に単純換算すると、この環境では1試行あたり約15–21分に相当する。300秒の各条件5回の測定と、GPUを使った環境での確認は未実施。長尺の全区間一致とメモリーの上限を確認するまで、製品への採用判断は保留する。
+
+試作を取得し、表の設定で作った素材を使って標準解析を実行する。素材の生成には、上のコーデック別の指定に加えて `-an -threads 4` を付ける。MP4はトラックのタイムスケールを90,000にする。Bに付けるフィルターは `drawbox=x=W*3/8:y=540:w=W/4:h=1080:color=white:t=fill:enable='eq(n,30)'`。ここで `W` は素材の幅に置き換える。
+
+```bash
+git switch --detach 79ca22667598951bb9ebc6c2de403f9a7f91ca12
+pnpm install --frozen-lockfile
+pnpm build
+TIMELINE_DIFF_BUILD=1 TIMELINE_DIFF_MEMORY=1 VITE_PARALLEL_TIMELINE_DIFF=0 SEPARATE_SCALE=0 \
+  node e2e/diagnostics/timeline-diff.mjs A.mp4 B.mp4 2
+TIMELINE_DIFF_BUILD=1 TIMELINE_DIFF_MEMORY=1 VITE_PARALLEL_TIMELINE_DIFF=0 SEPARATE_SCALE=1 \
+  node e2e/diagnostics/timeline-diff.mjs A.mp4 B.mp4 2
+```
+
+WebMでは入力の拡張子を替える。5分の条件では比較秒数を300にし、素材の生成時間も揃える。内訳の確認では `TIMELINE_DIFF_PROFILE=1` を別試行に指定する。
