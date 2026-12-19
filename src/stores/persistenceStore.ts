@@ -249,7 +249,11 @@ function resetProjectSession(prepared?: PreparedProject): void {
     usePlaybackStore.getState().pause()
     projectSession.advance()
     useHistoryStore.getState().clear()
-    useMediaStore.setState({ files: prepared?.files ?? [], selectedIds: [] })
+    useMediaStore.setState({
+      files: prepared?.files ?? [],
+      selectedIds: [],
+      importIssues: { unsupported: [], failed: [] },
+    })
     useTimelineStore.setState({
       ...(prepared?.timeline ?? {
         ...JSON.parse(serializeTimelineState(useTimelineStore.getInitialState())),

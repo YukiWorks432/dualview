@@ -1,8 +1,6 @@
 import { useState, useCallback, useRef } from 'react'
 
-import { isSupportedMediaFile } from '../lib/media/fileTypes'
-import { captureMediaImport } from '../lib/media/importRequest'
-import { isMediaImportCurrent, useMediaStore } from '../stores/mediaStore'
+import { importLocalFiles } from '../lib/media/importLocalFiles'
 import { useTimelineStore } from '../stores/timelineStore'
 
 interface UseDropZoneOptions {
@@ -11,8 +9,6 @@ interface UseDropZoneOptions {
 
 export function useDropZone({ trackType }: UseDropZoneOptions) {
   const [isDragOver, setIsDragOver] = useState(false)
-  const { addFile } = useMediaStore()
-  const { addClip, tracks } = useTimelineStore()
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const handleDragEnter = useCallback((e: React.DragEvent) => {
@@ -39,82 +35,38 @@ export function useDropZone({ trackType }: UseDropZoneOptions) {
     e.dataTransfer.dropEffect = 'copy'
   }, [])
 
+  const placeFiles = useCallback(
+    async (files: ArrayLike<File>) => {
+      let nextStartTime = 0
+      await importLocalFiles(files, (media) => {
+        const { tracks, addClip } = useTimelineStore.getState()
+        const track = tracks.find((item) => item.type === trackType)
+        if (!track) return
+        const duration = media.duration || 10
+        addClip(track.id, media.id, nextStartTime, duration)
+        nextStartTime += duration
+      })
+    },
+    [trackType],
+  )
+
   const handleDrop = useCallback(
     async (e: React.DragEvent) => {
       e.preventDefault()
       e.stopPropagation()
       setIsDragOver(false)
-
-      const request = captureMediaImport()
-      const files = e.dataTransfer.files
-      if (!files || files.length === 0) return
-
-      const track = tracks.find((t) => t.type === trackType)
-      if (!track) return
-
-      // Track cumulative position for sequential placement
-      let nextStartTime = 0
-
-      // Process all dropped files
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-
-        if (!isSupportedMediaFile(file)) continue
-
-        try {
-          const mediaFile = await addFile(file, request)
-          if (!isMediaImportCurrent(mediaFile, request)) continue
-          const duration = mediaFile.duration || 10
-
-          addClip(track.id, mediaFile.id, nextStartTime, duration)
-
-          // Update next start time for sequential placement
-          nextStartTime += duration
-        } catch (err) {
-          console.error('Failed to add dropped file:', err)
-        }
-      }
+      await placeFiles(e.dataTransfer.files)
     },
-    [addFile, addClip, tracks, trackType],
+    [placeFiles],
   )
 
-  // Handle file input change (for click-to-upload) - supports multiple files
   const handleFileInputChange = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const request = captureMediaImport()
-      const files = e.target.files
-      if (!files || files.length === 0) return
-
-      const track = tracks.find((t) => t.type === trackType)
-      if (!track) return
-
-      // Track cumulative position for sequential placement
-      let nextStartTime = 0
-
-      // Process all selected files
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-
-        if (!isSupportedMediaFile(file)) continue
-
-        try {
-          const mediaFile = await addFile(file, request)
-          if (!isMediaImportCurrent(mediaFile, request)) continue
-          const duration = mediaFile.duration || 10
-
-          addClip(track.id, mediaFile.id, nextStartTime, duration)
-
-          // Update next start time for sequential placement
-          nextStartTime += duration
-        } catch (err) {
-          console.error('Failed to add file:', err)
-        }
-      }
-
-      // Reset input so same file can be selected again
-      e.target.value = ''
+      const files = Array.from(e.currentTarget.files ?? [])
+      e.currentTarget.value = ''
+      await placeFiles(files)
     },
-    [addFile, addClip, tracks, trackType],
+    [placeFiles],
   )
 
   // Open file dialog

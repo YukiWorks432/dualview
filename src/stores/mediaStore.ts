@@ -12,6 +12,7 @@ import { refreshTimelineFrameRate, useTimelineStore } from './timelineStore'
 interface MediaStore {
   files: MediaFile[]
   selectedIds: string[]
+  importIssues: { unsupported: string[]; failed: string[] }
 
   addFile: (file: File, signal?: AbortSignal, embedded?: boolean) => Promise<MediaFile | null>
   reconnectFile: (id: string, file: File) => Promise<void>
@@ -259,6 +260,7 @@ async function processMedia(
 export const useMediaStore = create<MediaStore>((set, get) => ({
   files: [],
   selectedIds: [],
+  importIssues: { unsupported: [], failed: [] },
 
   addFile: async (source: File, context?: AbortSignal, embedded = false) => {
     const signal = captureMediaImport(context)
@@ -401,7 +403,7 @@ export const useMediaStore = create<MediaStore>((set, get) => ({
       if (file.url.startsWith('blob:')) URL.revokeObjectURL(file.url)
       useTimelineStore.getState().removeClipsByMediaId(file.id)
     })
-    set({ files: [], selectedIds: [] })
+    set({ files: [], selectedIds: [], importIssues: { unsupported: [], failed: [] } })
   },
 
   updateStatus: (id: string, status: MediaFile['status'], message?: string) => {

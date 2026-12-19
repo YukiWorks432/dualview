@@ -4,6 +4,8 @@ import { useMediaStore } from '../../stores/mediaStore'
 
 export function ImportActivity() {
   const files = useMediaStore((state) => state.files)
+  const { unsupported, failed } = useMediaStore((state) => state.importIssues)
+  const hasImportIssues = unsupported.length > 0 || failed.length > 0
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => Date.now())
   const active = files.filter((file) => file.status === 'processing' || file.status === 'pending')
@@ -13,7 +15,7 @@ export function ImportActivity() {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [active.length])
-  if (!active.length && !missing.length && !error) return null
+  if (!active.length && !missing.length && !error && !hasImportIssues) return null
   return (
     <section
       aria-label="素材の読み込み"
@@ -50,6 +52,8 @@ export function ImportActivity() {
           <input
             type="file"
             aria-label={`${file.name}を再指定`}
+            onDragOver={(event) => event.stopPropagation()}
+            onDrop={(event) => event.stopPropagation()}
             onChange={async (event) => {
               const source = event.currentTarget.files?.[0]
               event.currentTarget.value = ''
@@ -65,6 +69,31 @@ export function ImportActivity() {
         </label>
       ))}
       {error && <p role="alert">{error}</p>}
+      {hasImportIssues && (
+        <div className="my-2">
+          <div role="alert" className="wrap-anywhere">
+            {unsupported.length > 0 && (
+              <p>
+                対応していない形式 {unsupported.length} 件（動画・画像のみ対応）：
+                {unsupported.join('、')}
+              </p>
+            )}
+            {failed.length > 0 && (
+              <p>
+                読み込めなかったファイル {failed.length} 件：{failed.join('、')}
+              </p>
+            )}
+          </div>
+          <button
+            className="surface-control ui-radius-md border px-2 py-1 my-1"
+            onClick={() =>
+              useMediaStore.setState({ importIssues: { unsupported: [], failed: [] } })
+            }
+          >
+            通知を閉じる
+          </button>
+        </div>
+      )}
     </section>
   )
 }
