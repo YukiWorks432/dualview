@@ -100,11 +100,15 @@ export async function probeVideoFile(
     }
 
     const metrics = await track.computeFrameRateMetrics().catch(() => undefined)
-    const frameTimeResolution = metrics?.frameRateIsConstant
-      ? await track.getTimeResolution().catch(() => undefined)
-      : undefined
+    // Without two distinct timestamps, Mediabunny reports the time resolution as a placeholder.
+    const frameRate =
+      metrics?.underlyingFrameRate ??
+      (metrics?.frameRateIsConstant === false ? metrics.bestGuessFrameRate : undefined)
+    const frameTimeResolution =
+      frameRate !== undefined && metrics?.frameRateIsConstant
+        ? await track.getTimeResolution().catch(() => undefined)
+        : undefined
     signal?.throwIfAborted()
-    const frameRate = metrics?.underlyingFrameRate ?? metrics?.bestGuessFrameRate
     const hasFrameRate = frameRate !== undefined && Number.isFinite(frameRate) && frameRate > 0
 
     return {
