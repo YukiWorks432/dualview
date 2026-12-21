@@ -1,6 +1,6 @@
 import path from 'node:path'
 
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 import type { TimelineDiffFrameScore } from '../src/lib/media/timelineDiff'
 import type {
@@ -187,6 +187,7 @@ test('compares the frames across an AVC split exactly once, including after work
       expect(result.completedBeforePreview).toBeLessThan(50)
       expect(result.firstPreview?.frames[0].differenceRate).toBe(1)
       expect(tail?.frames.length).toBeGreaterThan(0)
+      await verifyProvisionalProgress(page, result.frames[0], result.firstPreview!, baseline)
       saved = { prefix: result.frames.length, tail: tail! }
       continue
     }
@@ -243,6 +244,73 @@ test('compares the frames across an AVC split exactly once, including after work
     }
   }
 })
+
+async function verifyProvisionalProgress(
+  page: Page,
+  firstFrame: TimelineDiffFrameScore,
+  preview: TimelineDiffRange,
+  completeFrames: TimelineDiffFrameScore[],
+) {
+  await page.evaluate(
+    async ({ firstFrame, preview }) => {
+      const { mountTimelineDiffProgressFixture, useTimelineDiffStore } =
+        await import('/e2e/timelineDiffProgressFixture.tsx')
+      mountTimelineDiffProgressFixture()
+      const store = useTimelineDiffStore.getState()
+      store.beginAnalysis('display', 'split')
+      store.appendFrames('display', [firstFrame], 1, 100, firstFrame.endTime)
+      store.updatePreview('display', 0, preview)
+    },
+    { firstFrame, preview },
+  )
+
+  const progress = page.getByText(/^Scanned \d+%/)
+  await expect(progress).toHaveAttribute('title', '1% confirmed from the start')
+  await expect(progress).toHaveText(/^Scanned (?:[2-9]|\d{2})%$/)
+  await expect(page.getByText('1 found (1 provisional)')).toBeVisible()
+
+  const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
+  await expect
+    .poll(() =>
+      lane.evaluate((canvas: HTMLCanvasElement) => {
+        const context = canvas.getContext('2d')!
+        const scale = canvas.width / canvas.getBoundingClientRect().width
+        const pixelsAt = (x: number) => {
+          const { data } = context.getImageData(Math.round(x * scale), 2, 32, 1)
+          return Array.from({ length: 32 }, (_, i) => data.slice(i * 4, i * 4 + 3).join(','))
+        }
+        const compared = pixelsAt(0).slice(2, 12)
+        const unscanned = pixelsAt(400)
+        const periodic = unscanned.some(
+          (_, offset) =>
+            offset > 1 &&
+            offset < unscanned.length / 2 &&
+            unscanned.slice(offset).every((color, i) => color === unscanned[i]),
+        )
+        return {
+          comparedColors: new Set(compared).size,
+          unscannedColors: new Set(unscanned).size,
+          periodic,
+        }
+      }),
+    )
+    .toEqual({ comparedColors: 1, unscannedColors: 2, periodic: true })
+
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/e2e/timelineDiffProgressFixture.tsx')
+    useTimelineDiffStore.getState().updatePreview('display', 0, null)
+  })
+  await expect(progress).toHaveText('Scanned 1%')
+
+  await page.evaluate(async (frames) => {
+    const { useTimelineDiffStore } = await import('/e2e/timelineDiffProgressFixture.tsx')
+    const store = useTimelineDiffStore.getState()
+    store.appendFrames('display', frames.slice(1), 100, 100)
+    store.finishAnalysis('display', 'complete')
+  }, completeFrames)
+  await expect(progress).toHaveText(/^Scanned 100% · \d+\.\d s$/)
+  await expect(page.getByText('1 found', { exact: true })).toBeVisible()
+}
 
 test('the 4K comparison path preserves the reference pixels, including thin lines and edges', async ({
   page,

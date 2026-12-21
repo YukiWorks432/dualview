@@ -496,6 +496,7 @@ async function analyze(
   let totalFrames = 0
   let batch: TimelineDiffFrameScore[] = []
   let lastProgressAt = Date.now()
+  let workerTime: number | undefined
   let outcome: Extract<TimelineDiffWorkerResponse, { type: 'finished' }>
 
   const flushProgress = () => {
@@ -506,6 +507,7 @@ async function analyze(
       completedFrames,
       totalFrames,
       frames: batch,
+      workerTime,
     })
     batch = []
     lastProgressAt = Date.now()
@@ -611,6 +613,7 @@ async function analyze(
         await disposeWorkspace()
         assertNotCancelled(jobId)
         flushProgress()
+        workerTime = undefined
         reusedFrames = savedTail.frames.length
         completedFrames = index + reusedFrames
         batch = savedTail.frames
@@ -622,6 +625,7 @@ async function analyze(
       if (tails.length && index === split) {
         await disposeWorkspace()
         flushProgress()
+        workerTime = undefined
         for (const [part, tail] of tails.entries()) {
           const limit = (part === 0 ? secondSplit : undefined) ?? totalFrames
           while (index < limit) {
@@ -780,6 +784,7 @@ async function analyze(
         continue
       }
       batch.push(score)
+      workerTime = endTime
       completedFrames = index + 1
       if (index === firstIndex && canSplit && score.status !== 'compared') {
         fallback = { reason: 'first-frame', index }

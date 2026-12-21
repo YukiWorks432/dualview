@@ -82,6 +82,7 @@ export type TimelineDiffWorkerResponse =
       completedFrames: number
       totalFrames: number
       frames: TimelineDiffFrameScore[]
+      workerTime?: number
     }
   | {
       type: 'preview'

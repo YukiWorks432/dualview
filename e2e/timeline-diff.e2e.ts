@@ -14,19 +14,22 @@ async function uploadToTrack(
 }
 
 async function waitForAnalysisProgress(page: import('@playwright/test').Page) {
-  const status = page.getByText(/^Analyzing \d+% confirmed$/).first()
+  const status = page
+    .getByRole('group', { name: 'Analysis actions' })
+    .filter({ has: page.getByText('Analyzing', { exact: true }) })
+    .getByText(/^Scanned \d{1,2}%/)
   await expect
     .poll(
       async () => {
         const text = await status.textContent()
-        const match = /Analyzing (\d+)%/.exec(text ?? '')
+        const match = /Scanned (\d+)%/.exec(text ?? '')
         return match ? Number(match[1]) : -1
       },
       { timeout: 30_000, intervals: [100, 250, 500] },
     )
     .toBeGreaterThanOrEqual(5)
   const text = await status.textContent()
-  const progress = Number(/Analyzing (\d+)%/.exec(text ?? '')?.[1] ?? -1)
+  const progress = Number(/Scanned (\d+)%/.exec(text ?? '')?.[1] ?? -1)
   expect(progress).toBeLessThan(100)
   return progress
 }
@@ -372,6 +375,7 @@ test('cancels a high-resolution analysis and keeps partial results', async ({ pa
   await expect(page.getByText('Partial results', { exact: true }).first()).toBeVisible({
     timeout: 60_000,
   })
+  await expect(page.getByText(/^Scanned [1-9]\d?%$/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Analyze', exact: true })).toBeEnabled()
 
   const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })

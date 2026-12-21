@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Loader2, Play, Square } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import {
   cancelTimelineDiffAnalysis,
@@ -10,6 +10,10 @@ import {
 import { buildTimelineDiffSegments } from '../../lib/media/timelineDiff'
 import { navigateTimelineDiffHighlight } from '../../lib/media/timelineDiffNavigation'
 import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParallel'
+import {
+  countScannedTimelineDiffFrames,
+  estimateTimelineDiffSeconds,
+} from '../../lib/media/timelineDiffProgress'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
@@ -66,6 +70,12 @@ export function TimelineDiffControls() {
   const confirmed = useTimelineDiffStore((state) => state.segments)
   const preview = useTimelineDiffStore((state) => state.preview)
   const completed = useTimelineDiffStore((state) => state.completedFrames)
+  const total = useTimelineDiffStore((state) => state.totalFrames)
+  const elapsedSeconds = useTimelineDiffStore((state) => state.elapsedSeconds)
+  const scanned = countScannedTimelineDiffFrames(completed, preview)
+  const scannedProgress =
+    status === 'complete' ? 100 : total > 0 ? Math.min(99, Math.floor((scanned / total) * 100)) : 0
+  const secondsLeft = useScanEstimate(status === 'analyzing', scanned)
   const provisional = useMemo(
     () =>
       buildTimelineDiffSegments(unconfirmedTimelineDiffFrames(preview, completed), areaThreshold),
@@ -76,6 +86,7 @@ export function TimelineDiffControls() {
     (tracks.find((track) => track.type === 'a')?.clips.length ?? 0) > 0 &&
     (tracks.find((track) => track.type === 'b')?.clips.length ?? 0) > 0
   const isRunning = status === 'analyzing' || status === 'cancelling'
+  const showScanSummary = isRunning || status === 'complete' || status === 'partial'
 
   return (
     <div
@@ -93,8 +104,15 @@ export function TimelineDiffControls() {
           <span className="font-medium text-text-secondary">A/B difference</span>
           <span className="text-text-muted" title={message ?? undefined}>
             {statusLabel(status)}
-            {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
           </span>
+          {showScanSummary && (
+            <span className="text-text-muted" title={`${progress}% confirmed from the start`}>
+              Scanned {scannedProgress}%{secondsLeft !== null && ` · about ${secondsLeft} s left`}
+              {status === 'complete' &&
+                elapsedSeconds !== null &&
+                ` · ${elapsedSeconds.toFixed(1)} s`}
+            </span>
+          )}
           {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
           {canResume && (
             <button
@@ -161,12 +179,13 @@ export function TimelineDiffControls() {
         aria-label="Analysis settings"
         className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
       >
-        {provisional.length > 0 && (
+        {showScanSummary && (
           <span
             className="text-text-secondary"
-            title="Confirmed progress is shown separately. Provisional highlights may change."
+            title={provisional.length ? 'Provisional highlights may change.' : undefined}
           >
-            Provisional highlights: {provisional.length}
+            {confirmed.length + provisional.length} found
+            {provisional.length > 0 && ` (${provisional.length} provisional)`}
           </span>
         )}
         <label
@@ -256,4 +275,43 @@ export function TimelineDiffControls() {
       </div>
     </div>
   )
+}
+
+function useScanEstimate(analyzing: boolean, scanned: number): number | null {
+  const jobId = useTimelineDiffStore((state) => state.jobId)
+  const previewPriorityUntil = useTimelineDiffStore((state) => state.previewPriorityUntil)
+  const [estimate, setEstimate] = useState<{
+    jobId: string
+    previewPriorityUntil: number
+    scanned: number
+    seconds: number | null
+  } | null>(null)
+
+  useEffect(() => {
+    if (!analyzing || !jobId || previewPriorityUntil === Infinity) return
+    const samples: { time: number; frames: number }[] = []
+    const timer = window.setInterval(() => {
+      const time = performance.now()
+      if (time < previewPriorityUntil) return
+      const { completedFrames, preview, totalFrames } = useTimelineDiffStore.getState()
+      const frames = countScannedTimelineDiffFrames(completedFrames, preview)
+      if (frames < (samples.at(-1)?.frames ?? 0)) samples.length = 0
+      samples.push({ time, frames })
+      if (samples.length > 3) samples.shift()
+      setEstimate({
+        jobId,
+        previewPriorityUntil,
+        scanned: frames,
+        seconds: estimateTimelineDiffSeconds(samples, totalFrames),
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [analyzing, jobId, previewPriorityUntil])
+
+  return analyzing &&
+    estimate?.jobId === jobId &&
+    estimate.previewPriorityUntil === previewPriorityUntil &&
+    estimate.scanned <= scanned
+    ? estimate.seconds
+    : null
 }

@@ -26,6 +26,11 @@ interface ActiveJob {
 
 function notifyPreviewActivity(playing: boolean) {
   if (!activeJob?.hasProRes) return
+  if (useTimelineDiffStore.getState().jobId === activeJob.jobId) {
+    useTimelineDiffStore.setState({
+      previewPriorityUntil: playing ? Infinity : performance.now() + 350,
+    })
+  }
   activeJob.worker.postMessage({ type: 'previewActivity', jobId: activeJob.jobId, playing })
 }
 
@@ -202,7 +207,13 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     if (event.data.type === 'progress') {
       useTimelineDiffStore
         .getState()
-        .appendFrames(jobId, event.data.frames, event.data.completedFrames, event.data.totalFrames)
+        .appendFrames(
+          jobId,
+          event.data.frames,
+          event.data.completedFrames,
+          event.data.totalFrames,
+          event.data.workerTime,
+        )
       return
     }
 
