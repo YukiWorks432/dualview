@@ -46,7 +46,7 @@ test('compares the frames across an AVC split exactly once, including after work
     const duration = longer ? 30 : 10
     const fixture = longer ? 'partition' : 'split'
     await page
-      .locator('input')
+      .locator('input[type="file"]')
       .setInputFiles(
         [mode === 'staggered' ? 'early-a' : 'a', 'b'].map((side) =>
           path.join(process.cwd(), 'e2e', 'fixtures', `${fixture}-${side}.mp4`),
@@ -55,7 +55,7 @@ test('compares the frames across an AVC split exactly once, including after work
 
     const result = await page.evaluate(
       async ({ mode, baseline, duration, saved }) => {
-        const files = [...document.querySelector('input')!.files!]
+        const files = [...document.querySelector<HTMLInputElement>('input[type="file"]')!.files!]
         const sources = files.map((file, i) => ({
           file,
           id: i ? 'b' : 'a',
