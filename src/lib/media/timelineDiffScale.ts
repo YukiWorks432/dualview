@@ -46,8 +46,7 @@ export function createTimelineDiffScaler(
     track: InputVideoTrack,
     fallback: CanvasSink,
     y = 0,
-    sparse = false,
-  ): Pick<CanvasSink, 'canvases' | 'getCanvas'> => {
+  ): Pick<CanvasSink, 'canvases' | 'getCanvas' | 'canvasesAtTimestamps'> => {
     const out =
       packed ??
       new OffscreenCanvas(640, height).getContext('2d', { alpha: false, willReadFrequently })
@@ -94,13 +93,13 @@ export function createTimelineDiffScaler(
       }
     }
     return {
-      async getCanvas(time, options) {
-        if (!disabled && sparse) {
-          const frame = await samples.getSample(time, options)
-          const result = frame ? draw(frame) : undefined
-          if (result) return result
+      getCanvas: fallback.getCanvas.bind(fallback),
+      async *canvasesAtTimestamps(times, options) {
+        for await (const frame of samples.samplesAtTimestamps(times, options)) {
+          const result = frame && draw(frame)
+          if (!result) return
+          yield result
         }
-        return fallback.getCanvas(time, options)
       },
       async *canvases(start, end) {
         if (disabled) {

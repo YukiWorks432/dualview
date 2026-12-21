@@ -16,7 +16,7 @@ import {
   type FrameRequest,
 } from './timelineDiffFrameReader'
 import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
-import { selectTimelineDiffOverview } from './timelineDiffOverview'
+import { selectTimelineDiffOverview, timelineDiffOverviewBudgetMs } from './timelineDiffOverview'
 import {
   planTimelineDiff,
   findTimelineDiffPriorityRange,
@@ -350,8 +350,9 @@ async function createPairWorkspace(
   request: TimelineDiffRequest,
   aligned: boolean,
   profile?: TimelineDiffProfile,
-  overviewLimit?: AbortSignal,
+  overview?: { limit: AbortSignal; a: number[]; b: number[] },
 ): Promise<PairWorkspace> {
+  const overviewLimit = overview?.limit
   const size = getComparisonSize(metadataA, metadataB, request.resolution)
   const readback = request.readback ?? 'packed'
   const openedA = await openVideoInput(sourceA, overviewLimit)
@@ -424,7 +425,7 @@ async function createPairWorkspace(
         scale,
         0,
         profile,
-        Boolean(overviewLimit),
+        overview?.a,
       ),
       b: createFrameReader(
         openedB,
@@ -435,7 +436,7 @@ async function createPairWorkspace(
         scale,
         packed ? size.height : 0,
         profile,
-        Boolean(overviewLimit),
+        overview?.b,
       ),
       readback: packed || (aligned && scale && readback === 'paired') ? readback : 'individual',
       packed,
@@ -469,17 +470,19 @@ function createFrameReader(
   scale: ReturnType<typeof createTimelineDiffScaler>,
   y: number,
   profile?: TimelineDiffProfile,
-  sparse = false,
+  sparse?: number[],
 ): FrameReader {
   const sink = new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 })
+  const reader = scale ? scale(track, sink, y) : sink
   const sequentialEnd = orderedRead && !clip.reverse && !sparse ? clip.outPoint : undefined
   return {
     input,
     track,
     pixels: createTimelineFrameReader(
-      scale ? scale(track, sink, y, sparse) : sink,
+      reader,
       sequentialEnd,
       profile,
+      sparse && reader.canvasesAtTimestamps(sparse),
     ),
   }
 }
@@ -885,8 +888,7 @@ async function analyze(
 
   async function runOverview(metadata: Map<string, SourceMetadata>, aligned: boolean) {
     const started = performance.now()
-    // 60秒の素材で約0.6秒を配分し、長尺でも700msで本解析へ移る。
-    const budget = Math.min(700, Math.max(120, request.duration * 10))
+    const budget = timelineDiffOverviewBudgetMs(request.duration)
     const limit = AbortSignal.any([signal, AbortSignal.timeout(budget)])
     let pair: PairWorkspace | null = null
     const shouldStop = () => {
@@ -895,6 +897,7 @@ async function analyze(
     }
     const dispose = () => {
       if (!pair) return
+      void Promise.allSettled([pair.a.pixels.close(), pair.b.pixels.close()])
       pair.a.input.dispose()
       pair.b.input.dispose()
       pair = null
@@ -906,10 +909,18 @@ async function analyze(
         metadata,
         eventTimes,
       )
-      for (const { index, clipA, clipB, a, b } of candidates) {
+      for (const [position, { index, clipA, clipB, a, b }] of candidates.entries()) {
         if (shouldStop()) break
         if (pair?.clipA !== clipA || pair.clipB !== clipB) {
           dispose()
+          // 同じ素材の組を続けて読む間はデコーダーを再利用する。
+          const times = { limit, a: [a.time], b: [b.time] }
+          for (let i = position + 1; i < candidates.length; i++) {
+            const next = candidates[i]
+            if (next.clipA !== clipA || next.clipB !== clipB) break
+            if (next.a.timing !== candidates[i - 1].a.timing) times.a.push(next.a.time)
+            if (next.b.timing !== candidates[i - 1].b.timing) times.b.push(next.b.time)
+          }
           pair = await createPairWorkspace(
             clipA,
             clipB,
@@ -920,7 +931,7 @@ async function analyze(
             { ...request, readbackBatchSize: 1 },
             aligned,
             undefined,
-            limit,
+            times,
           )
           if (shouldStop()) break
         }

@@ -51,6 +51,22 @@ describe('timeline frame reader', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
+  it('recovers the requested frame if a sparse iterator skips a timestamp', async () => {
+    const sink = {
+      canvases: vi.fn<CanvasSink['canvases']>(),
+      getCanvas: vi.fn<CanvasSink['getCanvas']>(async (time) => frame(Math.floor(time))),
+    }
+    async function* samples() {
+      yield frame(6)
+      yield frame(4)
+    }
+    const reader = createTimelineFrameReader(sink, undefined, undefined, samples())
+    expect((await reader.read(request(6))).data[0]).toBe(6)
+    expect((await reader.read(request(2))).data[0]).toBe(2)
+    expect((await reader.read(request(5))).data[0]).toBe(5)
+    await reader.close()
+  })
+
   it('reuses pixels for the same displayed frame while the other track advances', async () => {
     const a = frame(0, true)
     const b = frame(1)

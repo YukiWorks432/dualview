@@ -34,6 +34,8 @@ test('cancels from the overview without counting samples as inspected intervals'
       const actions = document.querySelector('[aria-label="Analysis actions"]')
       const cancel = actions?.querySelector<HTMLButtonElement>('[title="Cancel A/B analysis"]')
       if (!sample || !cancel || !actions?.textContent?.includes('Scanned 0%')) return
+      const settings = document.querySelector('[aria-label="Analysis settings"]')
+      document.documentElement.dataset.overviewSummary = settings?.textContent ?? ''
       observer.disconnect()
       document.documentElement.dataset.cancelledFromOverview = 'true'
       cancel.click()
@@ -50,6 +52,10 @@ test('cancels from the overview without counting samples as inspected intervals'
 
   const actions = page.getByRole('group', { name: 'Analysis actions' })
   await expect(page.locator('html')).toHaveAttribute('data-cancelled-from-overview', 'true')
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-overview-summary',
+    /Overview: \d+ likely \/ [1-9]\d* sample/,
+  )
   await expect(actions).toContainText('Partial results')
   await expect(actions).toContainText('Scanned 0%')
   expect(

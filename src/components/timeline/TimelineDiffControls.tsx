@@ -66,14 +66,14 @@ export function TimelineDiffControls() {
   const frameTable = useTimelineDiffStore((state) => state.frameTable)
   const samples = Object.entries(overview)
   let likelyCount = 0
-  let hasPendingOverview = false
+  let pendingSamples = 0
   let pendingLikelyCount = 0
   for (const [index, frame] of samples) {
     const rate = frame.differenceRate ?? 0
     const likely = rate > 0 && rate >= areaThreshold
     if (likely) likelyCount++
     if (frameTable[Number(index)]) continue
-    hasPendingOverview = true
+    pendingSamples++
     if (likely) pendingLikelyCount++
   }
   const hasHighlights = highlightCount > 0
@@ -181,13 +181,13 @@ export function TimelineDiffControls() {
         className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
       >
         {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
-        {hasPendingOverview && (
+        {pendingSamples > 0 && (
           <span className="text-amber-300">
-            Overview: {pendingLikelyCount} likely{' '}
-            {pendingLikelyCount === 1 ? 'difference' : 'differences'}
+            Overview: {pendingLikelyCount} likely / {pendingSamples}{' '}
+            {pendingSamples === 1 ? 'sample' : 'samples'}
           </span>
         )}
-        {hasPendingOverview && likelyCount >= samples.length * 0.8 && (
+        {pendingSamples > 0 && likelyCount >= samples.length * 0.8 && (
           <span className="text-amber-300">Check alignment, color, and timing</span>
         )}
         <label
