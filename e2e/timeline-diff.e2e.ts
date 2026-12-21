@@ -41,13 +41,23 @@ test('cancels from the overview without counting samples as inspected intervals'
     observer.observe(document, { childList: true, subtree: true })
   })
   await page.goto('/')
-  await uploadToTrack(page, 'Media A', 'duration-75s-a.webm')
-  await uploadToTrack(page, 'Media B', 'duration-75s-b.webm')
+  const canDecodeAvc = await page.evaluate(
+    async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.64000a' })).supported,
+  )
+  test.skip(!canDecodeAvc, 'This Chromium build does not support H.264 decoding.')
+  await uploadToTrack(page, 'Media A', 'split-early-a.mp4')
+  await uploadToTrack(page, 'Media B', 'split-b.mp4')
 
   const actions = page.getByRole('group', { name: 'Analysis actions' })
   await expect(page.locator('html')).toHaveAttribute('data-cancelled-from-overview', 'true')
   await expect(actions).toContainText('Partial results')
   await expect(actions).toContainText('Scanned 0%')
+  expect(
+    await page.evaluate(async () => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      return useTimelineDiffStore.getState().completedFrames
+    }),
+  ).toBe(0)
   await expect(actions.getByRole('button', { name: 'Resume' })).toHaveCount(0)
   await expect(page.locator('[data-overview-sample]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Previous highlighted interval' })).toBeInViewport({
