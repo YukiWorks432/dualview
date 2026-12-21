@@ -46,6 +46,7 @@ test('compares the frames across an AVC split exactly once, including after work
     'third-failure',
     'resume-balanced',
     'resume-default-past-split',
+    'resume-priority-past-split',
   ] as const) {
     const longer = [
       'long-serial',
@@ -53,6 +54,7 @@ test('compares the frames across an AVC split exactly once, including after work
       'third-failure',
       'resume-balanced',
       'resume-default-past-split',
+      'resume-priority-past-split',
     ].includes(mode)
     const duration = longer ? 30 : 10
     const fixture = longer ? 'partition' : 'split'
@@ -94,6 +96,7 @@ test('compares the frames across an AVC split exactly once, including after work
           readbackBatchSize: serial ? 1 : 8,
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
           balanceResume: mode === 'resume-balanced',
+          priority: mode === 'resume-priority-past-split' ? { time: 25 } : undefined,
         }
         const prefixes: Partial<Record<typeof mode, number>> = {
           'resume-before': 23,
@@ -102,6 +105,7 @@ test('compares the frames across an AVC split exactly once, including after work
           'resume-last': 99,
           'resume-balanced': 180,
           'resume-default-past-split': 199,
+          'resume-priority-past-split': 199,
           stale: 49,
         }
         const reuse = mode === 'reuse-tail' || mode === 'reject-tail'
@@ -318,6 +322,7 @@ test('compares the frames across an AVC split exactly once, including after work
       'three-way': 200,
       'third-failure': 100,
       'resume-balanced': 50,
+      'resume-priority-past-split': 50,
     }
     expect(result.finished, mode).toMatchObject({
       status: 'complete',
@@ -337,6 +342,10 @@ test('compares the frames across an AVC split exactly once, including after work
     if (mode === 'resume-default-past-split') {
       expect(result.splits).toBe(0)
       expect(result.finished?.fallback).toEqual({ reason: 'past-split', index: 199 })
+    }
+    if (mode === 'resume-priority-past-split') {
+      expect(result.firstTail?.frames[0].startTime).toBe(25)
+      expect(result.finished?.fallback).toBeUndefined()
     }
     if (mode === 'resume-balanced') {
       expect(result.finished?.splitIndex).toBe(250)
