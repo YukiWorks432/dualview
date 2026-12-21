@@ -453,7 +453,63 @@ async function verifyRetainedLane(page: Page, gapTime: number) {
     .toEqual({ comparedColors: 1, unscannedColors: 2, tailDiffersFromPrefix: true, tailColors: 1 })
 }
 
-test('the 4K comparison path preserves the reference pixels, including thin lines and edges', async ({
+for (const { format, sourceWidth, height } of [
+  { format: 'uhd', sourceWidth: 3840, height: 360 },
+  { format: 'dci', sourceWidth: 4096, height: 338 },
+]) {
+  test(`the ${format} comparison path preserves the reference pixels, including thin lines and edges`, async ({
+    page,
+  }) => {
+    await page.route('**/scale.html', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<input type="file">' }),
+    )
+    await page.goto('/scale.html')
+    const avc = await page.evaluate(
+      async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.640033' })).supported,
+    )
+    test.skip(!avc, 'This Chromium build does not support 4K H.264 decoding.')
+    await page
+      .locator('input')
+      .setInputFiles(path.join(process.cwd(), 'e2e', 'fixtures', `scale-${format}.mp4`))
+    for (const frequent of [false, true]) {
+      const results = await page.evaluate(
+        async (options) => {
+          const file = document.querySelector('input')!.files![0]
+          const worker = new Worker('/e2e/timeline-diff-scale.worker.ts', { type: 'module' })
+          try {
+            return await new Promise<
+              {
+                time: number
+                size: [number, number]
+                equal: boolean
+                packedEqual: boolean
+                edge: number
+              }[]
+            >((resolve, reject) => {
+              worker.onmessage = ({ data }) =>
+                Array.isArray(data) ? resolve(data) : reject(new Error(data))
+              worker.onerror = (e) => reject(new Error(e.message))
+              worker.postMessage({ file, ...options })
+            })
+          } finally {
+            worker.terminate()
+          }
+        },
+        { frequent, sourceWidth, height },
+      )
+      expect(results.map((r) => r.time)).toEqual([0, 0.5, 1])
+      expect(results.map((r) => r.size)).toEqual([
+        [640, height],
+        [640, height],
+        [640, height],
+      ])
+      expect(results.map((r) => r.equal && r.packedEqual)).toEqual([true, true, true])
+      expect(results[1].edge).toBeLessThan(results[0].edge)
+    }
+  })
+}
+
+test('DCI shares each aligned pair and preserves comparisons across scaling failures', async ({
   page,
 }) => {
   await page.route('**/scale.html', (route) =>
@@ -463,29 +519,95 @@ test('the 4K comparison path preserves the reference pixels, including thin line
   const avc = await page.evaluate(
     async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.640033' })).supported,
   )
-  test.skip(!avc, 'This Chromium build does not support 4K H.264 decoding.')
-  await page
-    .locator('input')
-    .setInputFiles(path.join(process.cwd(), 'e2e', 'fixtures', 'scale-uhd.mp4'))
-  for (const frequent of [false, true]) {
-    const results = await page.evaluate(async (frequent) => {
-      const file = document.querySelector('input')!.files![0]
-      const worker = new Worker('/e2e/timeline-diff-scale.worker.ts', { type: 'module' })
+  test.skip(!avc, 'This Chromium build does not support DCI 4K H.264 decoding.')
+  await page.locator('input').setInputFiles(path.join('e2e', 'fixtures', 'scale-dci.mp4'))
+
+  const results = await page.evaluate(async () => {
+    const file = document.querySelector('input')!.files![0]
+    const moduleUrl = new URL('/src/lib/media/timelineDiff.worker.ts', location.href)
+    async function compare(separateScale: boolean, offset = 0, failDraw = false, batchSize = 1) {
+      const bootstrap = `
+        if (${failDraw}) {
+          const draw = OffscreenCanvasRenderingContext2D.prototype.drawImage
+          OffscreenCanvasRenderingContext2D.prototype.drawImage = function (...args) {
+            if (this.canvas.width === 1280 && this.canvas.height === 676) {
+              OffscreenCanvasRenderingContext2D.prototype.drawImage = draw
+              throw new Error('Intermediate canvas could not be drawn')
+            }
+            return draw.apply(this, args)
+          }
+        }
+        await import(${JSON.stringify(moduleUrl.href)})
+        postMessage({ type: 'loaded' })
+      `
+      const url = URL.createObjectURL(new Blob([bootstrap], { type: 'text/javascript' }))
+      const worker = new Worker(url, { type: 'module' })
+      const duration = offset ? 1 : 1.5
+      const clip = (id: string, inPoint: number) => ({
+        id,
+        trackId: id,
+        mediaId: 'dci',
+        startTime: 0,
+        endTime: duration,
+        inPoint,
+        outPoint: duration + inPoint,
+      })
       try {
-        return await new Promise<
-          { time: number; equal: boolean; packedEqual: boolean; edge: number }[]
-        >((resolve, reject) => {
-          worker.onmessage = ({ data }) =>
-            Array.isArray(data) ? resolve(data) : reject(new Error(data))
-          worker.onerror = (e) => reject(new Error(e.message))
-          worker.postMessage({ file, frequent })
+        return await new Promise<{
+          frames: TimelineDiffFrameScore[]
+          finished: Extract<TimelineDiffWorkerResponse, { type: 'finished' }>
+        }>((resolve, reject) => {
+          const frames: TimelineDiffFrameScore[] = []
+          worker.onmessage = ({
+            data,
+          }: MessageEvent<TimelineDiffWorkerResponse | { type: 'loaded' }>) => {
+            if (data.type === 'loaded') {
+              worker.postMessage({
+                type: 'analyze',
+                jobId: 'dci',
+                input: {
+                  sources: [{ id: 'dci', file, type: 'video', hasAlpha: false }],
+                  clipsA: [clip('a', 0)],
+                  clipsB: [clip('b', offset)],
+                  duration,
+                  resolution: 'standard',
+                  colorThreshold: 0,
+                  parallel: false,
+                  overview: false,
+                  separateScale,
+                  profile: true,
+                  readbackBatchSize: batchSize,
+                },
+              })
+            } else if (data.type === 'progress') {
+              const { startIndex, frames: compared } = data.range
+              for (const [offset, frame] of compared.entries()) frames[startIndex + offset] = frame
+            } else if (data.type === 'finished') {
+              resolve({ frames, finished: data })
+            }
+          }
+          worker.onerror = (event) => reject(new Error(event.message))
         })
       } finally {
         worker.terminate()
+        URL.revokeObjectURL(url)
       }
-    }, frequent)
-    expect(results.map((r) => r.time)).toEqual([0, 0.5, 1])
-    expect(results.map((r) => r.equal && r.packedEqual)).toEqual([true, true, true])
-    expect(results[1].edge).toBeLessThan(results[0].edge)
-  }
+    }
+    return {
+      reference: await compare(false),
+      packed: await compare(true),
+      shiftedReference: await compare(false, 0.5),
+      shifted: await compare(true, 0.5),
+      recovered: await compare(true, 0, true, 2),
+    }
+  })
+  const { reference, packed, shiftedReference, shifted, recovered } = results
+  expect(reference.frames.map(({ status }) => status)).toEqual(['compared', 'compared', 'compared'])
+  expect(packed.frames).toEqual(reference.frames)
+  expect(packed.finished.profile?.[0].readbacks).toBe(3)
+  expect(shiftedReference.frames.some(({ differenceRate }) => (differenceRate ?? 0) > 0)).toBe(true)
+  expect(shifted.frames).toEqual(shiftedReference.frames)
+  expect(shifted.finished.profile?.[0].readbacks).toBe(4)
+  expect(recovered.frames).toEqual(reference.frames)
+  expect(recovered.finished.profile?.[0].scaledFrames).toBe(3)
 })
