@@ -90,6 +90,10 @@ The first analysis starts automatically once both tracks have supported videos. 
 timeline to run it again. Click the difference lane to seek, or use its previous/next controls to visit
 highlighted intervals. Adjust thresholds and resolution as needed.
 
+The overview samples the timeline for up to one second before the full scan. Videos shorter than 60 seconds use a shorter time budget. It can sample between
+keyframes when time allows. Overview shows likely differences and the number of sampled points
+still awaiting the full scan. Sampling can miss short changes, so wait for the full scan to finish.
+
 Open the Differences list to see each highlighted interval's start, duration, peak difference,
 and the A, B, and difference mask thumbnails at the peak frame. Compared intervals appear during
 analysis. A mask pixel is white if its source area contains any difference, and black if the entire area matches.

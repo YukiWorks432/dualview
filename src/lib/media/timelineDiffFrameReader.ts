@@ -59,8 +59,9 @@ export function createTimelineFrameReader(
   sink: Pick<CanvasSink, 'canvases' | 'getCanvas'>,
   sequentialEnd?: number,
   profile?: TimelineDiffProfile,
+  sparse?: ReturnType<CanvasSink['canvasesAtTimestamps']>,
 ) {
-  let sequence: ReturnType<CanvasSink['canvases']> | undefined
+  let sequence: ReturnType<CanvasSink['canvasesAtTimestamps']> | undefined = sparse
   let last: FramePixels | undefined
 
   async function close() {
@@ -76,7 +77,7 @@ export function createTimelineFrameReader(
     last = undefined
 
     let result
-    if (sequentialEnd !== undefined) {
+    if (sequence || sequentialEnd !== undefined) {
       try {
         // 先読みはCanvasSinkの有界キューに任せ、クリップ途中でGOPを読み直さない。
         sequence ??= sink.canvases(time, sequentialEnd)
@@ -84,6 +85,7 @@ export function createTimelineFrameReader(
         // WebCodecsの時刻はマイクロ秒単位。欠落や順序のずれは単発取得で復旧する。
         if (
           !next.done &&
+          next.value &&
           Math.abs(next.value.timestamp - timing.timestamp) <= TIMESTAMP_TOLERANCE
         ) {
           result = next.value

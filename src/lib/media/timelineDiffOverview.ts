@@ -12,6 +12,10 @@ interface OverviewCandidate {
   cost: number
 }
 
+export function timelineDiffOverviewBudgetMs(duration: number) {
+  return duration >= 60 ? 1000 : Math.max(120, duration * 10)
+}
+
 export function selectTimelineDiffOverview(
   clipsA: readonly TimelineClip[],
   clipsB: readonly TimelineClip[],
@@ -19,7 +23,7 @@ export function selectTimelineDiffOverview(
   times: readonly number[],
 ) {
   // 長尺でも全体に点を配り、探す窓を増やしすぎない。
-  const windowSeconds = Math.max(2, (times.at(-1) ?? 0) / 48)
+  const windowSeconds = Math.max(1, (times.at(-1) ?? 0) / 300)
   const windows = new Map<number, OverviewCandidate>()
   for (let index = 0; index < times.length - 1; index++) {
     const sampleTime = times[index] + (times[index + 1] - times[index]) / 2
@@ -35,21 +39,31 @@ export function selectTimelineDiffOverview(
 
     const costA = metaA.overviewDecodeCosts.get(a.timing.timestamp)
     const costB = metaB.overviewDecodeCosts.get(b.timing.timestamp)
-    if (costA === undefined || costB === undefined || (costA > 0 && costB > 0)) continue
+    if (costA === undefined || costB === undefined) continue
     const cost = costA + costB
     const window = Math.floor(sampleTime / windowSeconds)
     const selected = windows.get(window)
     if (!selected || selected.cost > cost) windows.set(window, { index, clipA, clipB, a, b, cost })
   }
   // 同じコストなら前半だけに時間を使わないよう、離れた窓から読む。
-  const chronological = [...windows.values()]
   const spread: OverviewCandidate[] = []
-  const ranges = [[0, chronological.length]]
-  for (const [start, end] of ranges) {
-    if (start >= end) continue
-    const mid = (start + end) >>> 1
-    spread.push(chronological[mid])
-    ranges.push([start, mid], [mid + 1, end])
+  const groups = new Map<number, OverviewCandidate[]>()
+  for (const point of windows.values()) {
+    const group = groups.get(point.cost)
+    if (group) group.push(point)
+    else groups.set(point.cost, [point])
   }
-  return spread.sort((a, b) => a.cost - b.cost)
+  for (const [, chronological] of [...groups].sort(([a], [b]) => a - b)) {
+    const ranges = [[0, chronological.length]]
+    for (const [start, end] of ranges) {
+      if (start >= end) continue
+      const mid = (start + end) >>> 1
+      spread.push(chronological[mid])
+      ranges.push([start, mid], [mid + 1, end])
+    }
+  }
+  // 従来の最大48点を確保できる場合、残り時間でキー間の点も試す。
+  const between = spread.findIndex((point) => point.cost > 0)
+  if (between > 48) spread.splice(48, 0, ...spread.splice(between, 1))
+  return spread
 }

@@ -251,7 +251,8 @@ try {
         let firstResultMs
         let firstTailHighlightMs
         let firstOverviewHighlight
-        let overviewSamples = 0
+        const overviewSampleTimes = []
+        const overviewHighlightTimes = []
         let priorityResultMs
         let priorityScannedBefore
         worker.onerror = (error) => reject(new Error(error.message))
@@ -260,9 +261,10 @@ try {
             start = performance.now()
             worker.postMessage(request)
           } else if (data.type === 'overview') {
-            overviewSamples++
-            if (!firstOverviewHighlight && data.frame.differenceRate >= 0.02) {
-              firstOverviewHighlight = {
+            overviewSampleTimes.push(data.frame.sampleTime)
+            if (data.frame.differenceRate >= 0.02) {
+              overviewHighlightTimes.push(data.frame.sampleTime)
+              firstOverviewHighlight ??= {
                 ms: performance.now() - start,
                 sampleTime: data.frame.sampleTime,
               }
@@ -317,7 +319,9 @@ try {
               firstResultMs,
               firstTailHighlightMs,
               firstOverviewHighlight,
-              overviewSamples,
+              overviewSamples: overviewSampleTimes.length,
+              overviewSampleTimes,
+              overviewHighlightTimes,
               overviewMs: data.overviewMs,
               priorityResultMs,
               priorityScannedBefore,
