@@ -104,11 +104,13 @@ DualView reads ahead when possible during forward ProRes playback, frame steppin
 When a comparison includes ProRes, playback and seeking take priority over analysis. Analysis
 automatically returns to its usual pace when you stop interacting with the preview.
 
-At standard resolution, DualView automatically compares two sections in parallel when each track
+At standard resolution, DualView automatically compares up to two sections in parallel when each track
 has one unedited H.264 video with matching frame times and a duration of at least 10 seconds.
+It prioritizes the playhead at the start of analysis, seek destinations, or the beginning of the loop.
+It scans forward from a safe keyframe and finishes any unscanned intervals.
 Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
-proceeds sequentially. The difference lane shows finished intervals as soon as either section
-reports them. Click a highlight or use the previous/next controls to inspect it.
+proceeds sequentially. The difference lane shows intervals as soon as they are compared.
+Click a highlight or use the previous/next controls to inspect it.
 `Scanned` shows the percentage of intervals processed, and `found` counts the highlighted ranges.
 Hatching marks unscanned areas. Highlights stop at these gaps. Thin vertical lines mark worker
 positions. An estimated time remaining appears when scanning reaches a steady pace. The estimate

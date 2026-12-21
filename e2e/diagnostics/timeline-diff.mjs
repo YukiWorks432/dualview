@@ -75,6 +75,21 @@ const diagnosticThreeWay = process.env.TIMELINE_DIFF_THREE_WAY === '1'
 const diagnosticWholeRangeSplit = process.env.TIMELINE_DIFF_WHOLE_RANGE_SPLIT === '1'
 const frequentReadback = process.env.TIMELINE_DIFF_FREQUENT_READBACK === '1'
 const parallel = process.env.VITE_PARALLEL_TIMELINE_DIFF !== '0'
+const priorityTime =
+  process.env.TIMELINE_DIFF_PRIORITY === undefined
+    ? undefined
+    : Number(process.env.TIMELINE_DIFF_PRIORITY)
+const observedTime =
+  priorityTime ??
+  (process.env.TIMELINE_DIFF_OBSERVE === undefined
+    ? undefined
+    : Number(process.env.TIMELINE_DIFF_OBSERVE))
+if (
+  observedTime !== undefined &&
+  (!Number.isFinite(observedTime) || observedTime < 0 || observedTime >= duration)
+) {
+  throw new Error('The priority or observation time must be inside the comparison')
+}
 const separateScale = process.env.SEPARATE_SCALE !== '0'
 const readbackMode = process.env.TIMELINE_DIFF_READBACK
 if (readbackMode && !['individual', 'paired', 'packed', 'batched'].includes(readbackMode))
@@ -120,6 +135,8 @@ try {
       offsets,
       resolution,
       parallel,
+      priorityTime,
+      observedTime,
       separateScale,
       workerPath,
       production,
@@ -231,13 +248,24 @@ try {
         }
         let firstResultMs
         let firstTailHighlightMs
+        let priorityResultMs
+        let priorityScannedBefore
         worker.onerror = (error) => reject(new Error(error.message))
         worker.onmessage = ({ data }) => {
           if (data.type === 'ready') {
             start = performance.now()
             worker.postMessage(request)
           } else if (data.type === 'progress') {
-            firstResultMs ??= performance.now() - start
+            if (firstResultMs === undefined) {
+              firstResultMs = performance.now() - start
+              if (priorityTime !== undefined) {
+                worker.postMessage({
+                  type: 'priority',
+                  jobId: 'bench',
+                  priority: { time: priorityTime },
+                })
+              }
+            }
             const { startIndex, frames: batch } = data.range
             for (const [offset, frame] of batch.entries()) {
               const index = startIndex + offset
@@ -246,6 +274,14 @@ try {
                 return
               }
               frames[index] = frame
+              if (
+                observedTime !== undefined &&
+                frame.startTime <= observedTime &&
+                observedTime < frame.endTime
+              ) {
+                priorityResultMs = performance.now() - start
+                priorityScannedBefore = frames.slice(0, index).filter(Boolean).length
+              }
             }
             if (
               firstTailHighlightMs === undefined &&
@@ -268,11 +304,14 @@ try {
               ms: performance.now() - start,
               firstResultMs,
               firstTailHighlightMs,
+              priorityResultMs,
+              priorityScannedBefore,
               readback,
               readbackBatchSize,
               frames,
               separateScale,
               splitIndex: data.splitIndex,
+              priorityStartIndex: data.priorityStartIndex,
               secondSplitIndex: data.secondSplitIndex,
               profile: data.profile,
               tailFrames: data.tailFrames,
@@ -294,6 +333,8 @@ try {
       offsets,
       resolution,
       parallel,
+      priorityTime,
+      observedTime,
       separateScale,
       profile,
       diagnosticThreeWay,
@@ -323,11 +364,19 @@ try {
     ...(known &&
     parallel &&
     !retainedCount &&
+    priorityTime === undefined &&
     (counts.fallback ||
       counts.splitIndex !== (diagnosticThreeWay ? 3000 : 4500) ||
       (diagnosticThreeWay && counts.secondSplitIndex !== 6000) ||
       counts.tailFrames !== (diagnosticThreeWay ? 6000 : 4500))
       ? ['Expected parallel path did not complete']
+      : []),
+    ...(known &&
+    parallel &&
+    priorityTime !== undefined &&
+    !retainedCount &&
+    (counts.fallback || counts.priorityStartIndex !== Math.floor(priorityTime / 5) * 150)
+      ? ['Expected priority path did not complete']
       : []),
     ...(retainedCount && retainedCount !== counts.reusedFrames
       ? ['Expected retained ranges were not reused']
@@ -358,6 +407,8 @@ try {
       sizes,
       host: { os: release(), cpu: cpus()[0]?.model, cores: cpus().length, memoryBytes: totalmem() },
       retainedRanges,
+      priorityTime,
+      observedTime,
       diagnosticThreeWay,
       diagnosticWholeRangeSplit,
       frequentReadback,

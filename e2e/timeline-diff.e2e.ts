@@ -185,6 +185,100 @@ test('compares uploaded A/B video frames without moving the shared playhead duri
   expect(new Set(sampledTimes).size).toBe(1)
 })
 
+for (const mode of ['initial playhead', 'seek', 'loop'] as const) {
+  test(`prioritizes the ${mode} and completes the same comparison`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+    const avc = await page.evaluate(
+      async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.64000a' })).supported,
+    )
+    test.skip(!avc, 'This Chromium build does not support H.264 decoding.')
+    test.skip(process.env.VITE_PARALLEL_TIMELINE_DIFF === '0', 'Parallel analysis is disabled.')
+    await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+    await uploadToTrack(page, 'Media A', 'partition-a.mp4')
+    await uploadToTrack(page, 'Media B', 'partition-b.mp4')
+    const complete = page.getByText('Complete', { exact: true }).first()
+    await expect(complete).toBeVisible()
+    const knownScores = () =>
+      page.evaluate(async () => {
+        const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+        return useTimelineDiffStore.getState().frames
+      })
+    const expected = await knownScores()
+    expect(expected).toHaveLength(300)
+
+    await page.evaluate(async (mode) => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      const targetTime = mode === 'loop' ? 20 : 25
+      if (mode === 'initial playhead') usePlaybackStore.getState().seek(targetTime)
+
+      const order: number[] = []
+      Reflect.set(window, '__analysisPriorityOrder', order)
+      const unsubscribe = useTimelineDiffStore.subscribe((state) => {
+        for (const time of [10, 15, targetTime]) {
+          if (!order.includes(time) && state.frameTable[time * 10]?.status === 'compared') {
+            order.push(time)
+          }
+        }
+        if (state.status === 'complete') unsubscribe()
+      })
+
+      window.Worker = class extends Worker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          if (!String(url).includes('timelineDiff.worker')) {
+            super(url, options)
+            return
+          }
+          const moduleUrl = new URL(url, location.href).href
+          // Give the small fixture a measurable prefix, keeping the real child and comparisons.
+          const script = `
+            Object.defineProperties(navigator, {
+              hardwareConcurrency: { value: 8 }, deviceMemory: { value: 8 },
+            })
+            self.Worker = class extends Worker {
+              constructor(_url, options) { super(${JSON.stringify(moduleUrl)}, options) }
+            }
+            const read = OffscreenCanvasRenderingContext2D.prototype.getImageData
+            OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
+              const deadline = performance.now() + 12 * (args[3] / 64)
+              while (performance.now() < deadline) {}
+              return read.apply(this, args)
+            }
+            import ${JSON.stringify(moduleUrl)}
+          `
+          super(URL.createObjectURL(new Blob([script], { type: 'text/javascript' })), options)
+          if (mode === 'initial playhead') return
+          this.addEventListener(
+            'message',
+            ({ data }) => {
+              if (data.type !== 'progress') return
+              if (mode === 'seek') usePlaybackStore.getState().seek(targetTime)
+              else useTimelineStore.setState({ loopRegion: { inPoint: targetTime, outPoint: 22 } })
+            },
+            { once: true },
+          )
+        }
+      }
+    }, mode)
+
+    await page.getByRole('button', { name: 'Analyze', exact: true }).click()
+    await expect(complete).toBeVisible({ timeout: 30_000 })
+    const { order, time } = await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      return {
+        order: Reflect.get(window, '__analysisPriorityOrder'),
+        time: usePlaybackStore.getState().currentTime,
+      }
+    })
+    // After the prioritized interval, the idle worker covers the center while the prefix runs.
+    expect(order).toEqual([mode === 'loop' ? 20 : 25, 15, 10])
+    expect(time).toBe(mode === 'loop' ? 0 : 25)
+    expect(await knownScores()).toEqual(expected)
+  })
+}
+
 test('restarts automatic analysis after a comparison track is emptied and restored', async ({
   page,
 }) => {
