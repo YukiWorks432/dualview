@@ -542,7 +542,7 @@ async function analyze(
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
     let split = plan?.split ?? null
     const secondSplit = resume ? undefined : plan?.secondSplit
-    const resumedTailStart = split !== null && Boolean(finished[split])
+    const resumedTailStart = split !== null && firstIndex < split && Boolean(finished[split])
     if (split !== null && resumedTailStart) {
       // 保存済み範囲の直後に共通キーがある場合は、そこから後半を分担する。
       const next = finished.indexOf(0, split)

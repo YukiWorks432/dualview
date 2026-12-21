@@ -42,8 +42,15 @@ test('compares the frames across an AVC split exactly once, including after work
     'three-way',
     'third-failure',
     'resume-balanced',
+    'resume-default-past-split',
   ] as const) {
-    const longer = ['long-serial', 'three-way', 'third-failure', 'resume-balanced'].includes(mode)
+    const longer = [
+      'long-serial',
+      'three-way',
+      'third-failure',
+      'resume-balanced',
+      'resume-default-past-split',
+    ].includes(mode)
     const duration = longer ? 30 : 10
     const fixture = longer ? 'partition' : 'split'
     await page
@@ -89,6 +96,7 @@ test('compares the frames across an AVC split exactly once, including after work
           'resume-after': 51,
           'resume-last': 99,
           'resume-balanced': 180,
+          'resume-default-past-split': 199,
           stale: 49,
         }
         const reuse = mode === 'reuse-tail' || mode === 'reject-tail'
@@ -276,6 +284,10 @@ test('compares the frames across an AVC split exactly once, including after work
     }
     if (mode === 'third-failure') {
       expect(result.finished?.fallback).toEqual({ reason: 'worker-error', index: 200 })
+    }
+    if (mode === 'resume-default-past-split') {
+      expect(result.splits).toBe(0)
+      expect(result.finished?.fallback).toEqual({ reason: 'past-split', index: 199 })
     }
     if (mode === 'resume-balanced') {
       expect(result.finished?.splitIndex).toBe(250)
