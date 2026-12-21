@@ -7,6 +7,7 @@ import {
   type TimelineDiffSegment,
 } from '../lib/media/timelineDiff'
 import type { TimelineDiffRange } from '../lib/media/timelineDiffParallel'
+import { timelineDiffProgressPercent } from '../lib/media/timelineDiffProgress'
 
 export type TimelineDiffResolution = 'standard' | 'detailed'
 export type TimelineDiffAnalysisStatus =
@@ -236,8 +237,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         completedFrames,
         totalFrames,
         workerTime,
-        progress:
-          totalFrames > 0 ? Math.min(99, Math.floor((completedFrames / totalFrames) * 100)) : 0,
+        progress: timelineDiffProgressPercent(completedFrames, totalFrames),
       }
     }),
 

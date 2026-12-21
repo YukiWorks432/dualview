@@ -13,6 +13,7 @@ import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParal
 import {
   countScannedTimelineDiffFrames,
   estimateTimelineDiffSeconds,
+  timelineDiffProgressPercent,
 } from '../../lib/media/timelineDiffProgress'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
@@ -73,8 +74,7 @@ export function TimelineDiffControls() {
   const total = useTimelineDiffStore((state) => state.totalFrames)
   const elapsedSeconds = useTimelineDiffStore((state) => state.elapsedSeconds)
   const scanned = countScannedTimelineDiffFrames(completed, preview)
-  const scannedProgress =
-    status === 'complete' ? 100 : total > 0 ? Math.min(99, Math.floor((scanned / total) * 100)) : 0
+  const scannedProgress = status === 'complete' ? 100 : timelineDiffProgressPercent(scanned, total)
   const secondsLeft = useScanEstimate(status === 'analyzing', scanned)
   const provisional = useMemo(
     () =>
@@ -295,7 +295,6 @@ function useScanEstimate(analyzing: boolean, scanned: number): number | null {
       if (time < previewPriorityUntil) return
       const { completedFrames, preview, totalFrames } = useTimelineDiffStore.getState()
       const frames = countScannedTimelineDiffFrames(completedFrames, preview)
-      if (frames < (samples.at(-1)?.frames ?? 0)) samples.length = 0
       samples.push({ time, frames })
       if (samples.length > 3) samples.shift()
       setEstimate({
