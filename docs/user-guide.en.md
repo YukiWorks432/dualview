@@ -92,7 +92,7 @@ highlighted intervals. Adjust thresholds and resolution as needed.
 
 Open the Differences list to see each highlighted interval's start, duration, peak difference,
 and the A, B, and difference mask thumbnails at the peak frame. Compared intervals appear during
-analysis. White marks differences in the mask, and black marks matching pixels.
+analysis. A mask pixel is white if its source area contains any difference, and black if the entire area matches.
 Select an interval or focus it with Tab and press Enter to seek to its peak frame. Missing thumbnails
 load when their page is displayed, including after threshold changes.
 

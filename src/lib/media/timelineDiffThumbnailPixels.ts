@@ -14,24 +14,56 @@ export function sampleTimelineDiffThumbnail(
   const left = new ImageData(w, h)
   const right = new ImageData(w, h)
   const mask = new ImageData(w, h)
-  const leftPixels = new Uint32Array(left.data.buffer)
-  const rightPixels = new Uint32Array(right.data.buffer)
   const maskPixels = new Uint32Array(mask.data.buffer)
   const aPixels = new Uint32Array(a.buffer, a.byteOffset, width * height)
   const bPixels = new Uint32Array(b.buffer, b.byteOffset, width * height)
   const threshold = Math.round(colorThreshold * 100)
   for (let y = 0; y < h; y++) {
-    const row = Math.floor(((y + 0.5) * height) / h) * width
+    const top = Math.floor((y * height) / h)
+    const bottom = Math.floor(((y + 1) * height) / h)
     for (let x = 0; x < w; x++) {
-      const pixel = row + Math.floor(((x + 0.5) * width) / w)
+      const start = Math.floor((x * width) / w)
+      const end = Math.floor(((x + 1) * width) / w)
+      const count = (end - start) * (bottom - top)
+      let redA = 0
+      let greenA = 0
+      let blueA = 0
+      let alphaA = 0
+      let redB = 0
+      let greenB = 0
+      let blueB = 0
+      let alphaB = 0
+      let changed = false
+      for (let row = top; row < bottom; row++) {
+        for (let pixel = row * width + start; pixel < row * width + end; pixel++) {
+          const offset = pixel * 4
+          const opacityA = a[offset + 3]
+          const opacityB = b[offset + 3]
+          redA += a[offset] * opacityA
+          greenA += a[offset + 1] * opacityA
+          blueA += a[offset + 2] * opacityA
+          alphaA += opacityA
+          redB += b[offset] * opacityB
+          greenB += b[offset + 1] * opacityB
+          blueB += b[offset + 2] * opacityB
+          alphaB += opacityB
+          // 細い差分が縮小で消えないよう、縮小領域のどこかに差分があれば残す。
+          if (!changed && aPixels[pixel] !== bPixels[pixel]) {
+            changed = timelineDiffPixelBucket(a, b, pixel, opaque) > threshold
+          }
+        }
+      }
       const target = y * w + x
-      leftPixels[target] = aPixels[pixel]
-      rightPixels[target] = bPixels[pixel]
-      maskPixels[target] =
-        aPixels[pixel] !== bPixels[pixel] &&
-        timelineDiffPixelBucket(a, b, pixel, opaque) > threshold
-          ? 0xffffffff
-          : 0xff000000
+      const offset = target * 4
+      left.data[offset] = redA / (alphaA || 1)
+      left.data[offset + 1] = greenA / (alphaA || 1)
+      left.data[offset + 2] = blueA / (alphaA || 1)
+      left.data[offset + 3] = alphaA / count
+      right.data[offset] = redB / (alphaB || 1)
+      right.data[offset + 1] = greenB / (alphaB || 1)
+      right.data[offset + 2] = blueB / (alphaB || 1)
+      right.data[offset + 3] = alphaB / count
+      maskPixels[target] = changed ? 0xffffffff : 0xff000000
     }
   }
   return [left, right, mask]

@@ -24,8 +24,6 @@ export function retainTimelineDiffThumbnails(
   peaks: ReadonlySet<number>,
   displayed: ReadonlySet<number>,
 ): ReadonlyMap<number, TimelineDiffThumbnail> {
-  if (!cache.size && !incoming.length) return cache
-
   const next = new Map(cache)
   for (const time of next.keys()) {
     if (!peaks.has(time)) next.delete(time)
