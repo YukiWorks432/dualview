@@ -27,6 +27,8 @@ test('compares the frames across an AVC split exactly once, including after work
     'serial',
     'parallel',
     'failure',
+    'batch-context-restored',
+    'batch-read-failure',
     'staggered',
     'low-memory',
     'cancel',
@@ -79,6 +81,7 @@ test('compares the frames across an AVC split exactly once, including after work
           inPoint: 0,
           outPoint: duration,
         }))
+        const serial = mode === 'serial' || mode === 'long-serial'
         const input = {
           duration,
           clipsA: [a],
@@ -86,7 +89,8 @@ test('compares the frames across an AVC split exactly once, including after work
           sources,
           colorThreshold: 0.1,
           resolution: 'standard',
-          parallel: mode !== 'serial' && mode !== 'long-serial',
+          parallel: !serial,
+          readbackBatchSize: serial ? 1 : 8,
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
           balanceResume: mode === 'resume-balanced',
         }
@@ -139,10 +143,32 @@ test('compares the frames across an AVC split exactly once, including after work
         Object.defineProperties(navigator, {
           hardwareConcurrency: { value: 8 }, deviceMemory: { value: ${mode === 'low-memory' ? 4 : 8} },
         })
+        let tailStopped = false
+        let batchFailed = false
+        if (${mode === 'batch-context-restored' || mode === 'batch-read-failure'}) {
+          const read = OffscreenCanvasRenderingContext2D.prototype.getImageData
+          OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
+            const broken = ${mode === 'batch-read-failure'}
+            if (!batchFailed && args[3] > 64) {
+              batchFailed = true
+              if (broken) throw new Error('Batch readback failed')
+              const image = read.apply(this, args)
+              // Simulate a restored surface whose previously drawn tiles were lost.
+              this.canvas.dispatchEvent(new Event('contextlost'))
+              image.data.fill(255, 0, 64 * 64 * 4)
+              return image
+            }
+            if (broken && batchFailed && !tailStopped)
+              throw new Error('Individual read failed while the tail was running')
+            return read.apply(this, args)
+          }
+        }
         if (${mode === 'cancel-with-tail'}) {
           const read = OffscreenCanvasRenderingContext2D.prototype.getImageData
           OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
-            const deadline = performance.now() + 15
+            // Each fixture frame is 64 px tall. Delay the parent by the same
+            // amount per frame regardless of how many rows a read groups.
+            const deadline = performance.now() + 15 * (args[3] / 64)
             while (performance.now() < deadline) {}
             return read.apply(this, args)
           }
@@ -162,7 +188,12 @@ test('compares the frames across an AVC split exactly once, including after work
             postMessage({ type: 'split' })
             const failed = ${mode === 'failure'} || (++workers === 2 && ${mode === 'third-failure'})
             const broken = new Blob(['throw new Error("worker unavailable")'], { type: 'text/javascript' })
-            super(failed ? URL.createObjectURL(broken) : url, options)
+            const idle = new Blob(['self.onmessage = () => {}'], { type: 'text/javascript' })
+            super(failed ? URL.createObjectURL(broken) : ${mode === 'batch-read-failure'} ? URL.createObjectURL(idle) : url, options)
+          }
+          terminate() {
+            tailStopped = true
+            super.terminate()
           }
         }
         import '${moduleUrl.href}'
@@ -276,7 +307,11 @@ test('compares the frames across an AVC split exactly once, including after work
     }
     expect(result.finished, mode).toMatchObject({
       status: 'complete',
-      tailFrames: expectedTail[mode as keyof typeof expectedTail] ?? 0,
+      ...(mode === 'batch-context-restored'
+        ? {}
+        : {
+            tailFrames: expectedTail[mode as keyof typeof expectedTail] ?? 0,
+          }),
     })
     if (mode === 'three-way' || mode === 'third-failure') {
       expect(result.finished).toMatchObject({ splitIndex: 100, secondSplitIndex: 200 })
@@ -294,6 +329,9 @@ test('compares the frames across an AVC split exactly once, including after work
     }
     if (mode === 'failure')
       expect(result.finished?.fallback).toEqual({ reason: 'worker-error', index: 50 })
+    if (mode === 'batch-context-restored' || mode === 'batch-read-failure') {
+      expect(result.finished?.fallback).toEqual({ reason: 'parent-error', index: 1 })
+    }
     if (mode === 'low-memory')
       expect(result.finished?.fallback).toEqual({ reason: 'device', index: 0 })
     const retained = new Set(result.retained)

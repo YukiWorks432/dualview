@@ -76,9 +76,17 @@ const diagnosticWholeRangeSplit = process.env.TIMELINE_DIFF_WHOLE_RANGE_SPLIT ==
 const frequentReadback = process.env.TIMELINE_DIFF_FREQUENT_READBACK === '1'
 const parallel = process.env.VITE_PARALLEL_TIMELINE_DIFF !== '0'
 const separateScale = process.env.SEPARATE_SCALE !== '0'
-const readback = process.env.TIMELINE_DIFF_READBACK
-if (readback && !['individual', 'paired', 'packed'].includes(readback))
-  throw new Error('TIMELINE_DIFF_READBACK must be individual, paired, or packed')
+const readbackMode = process.env.TIMELINE_DIFF_READBACK
+if (readbackMode && !['individual', 'paired', 'packed', 'batched'].includes(readbackMode))
+  throw new Error('TIMELINE_DIFF_READBACK must be individual, paired, packed, or batched')
+const readback = readbackMode === 'batched' ? undefined : readbackMode
+const readbackBatchSize =
+  readbackMode === 'batched' ? Number(process.env.TIMELINE_DIFF_BATCH_SIZE ?? 8) : undefined
+if (
+  readbackBatchSize !== undefined &&
+  (!Number.isInteger(readbackBatchSize) || readbackBatchSize < 2)
+)
+  throw new Error('TIMELINE_DIFF_BATCH_SIZE must be an integer of at least 2')
 const build = { outDir: process.env.TIMELINE_DIFF_DIST ?? 'dist' }
 const options = { host: '127.0.0.1', port: 4178, open: false }
 let workerPath = '/src/lib/media/timelineDiff.worker.ts'
@@ -120,6 +128,7 @@ try {
       diagnosticWholeRangeSplit,
       frequentReadback,
       readback,
+      readbackBatchSize,
       retained,
       referenceCount,
     }) => {
@@ -149,6 +158,7 @@ try {
         balanceResume: !diagnosticWholeRangeSplit,
         frequentReadback,
         readback,
+        readbackBatchSize,
         duration,
         clipsA: [a],
         clipsB: [b],
@@ -259,6 +269,7 @@ try {
               firstResultMs,
               firstTailHighlightMs,
               readback,
+              readbackBatchSize,
               frames,
               separateScale,
               splitIndex: data.splitIndex,
@@ -289,6 +300,7 @@ try {
       diagnosticWholeRangeSplit,
       frequentReadback,
       readback,
+      readbackBatchSize,
       retained: retainedRanges.map(({ startIndex, endIndex }) => ({
         startIndex,
         frames: reference.slice(startIndex, endIndex),

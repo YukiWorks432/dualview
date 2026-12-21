@@ -21,7 +21,7 @@ export interface FrameRequest {
 
 interface FramePixels {
   timing: FrameTiming
-  data: Uint8ClampedArray
+  data: Uint8ClampedArray<ArrayBuffer>
   opaque: boolean
 }
 
@@ -104,6 +104,10 @@ export function createTimelineFrameReader(
     return last
   }
 
+  function remember(timing: FrameTiming, data: Uint8ClampedArray<ArrayBuffer>, opaque: boolean) {
+    last = { timing, data, opaque }
+  }
+
   async function read(request: FrameRequest) {
     return readPixels(await prepare(request))
   }
@@ -115,5 +119,5 @@ export function createTimelineFrameReader(
     return readPixels({ canvas: result.canvas, timing })
   }
 
-  return { read, prepare, readPixels, readUnscaled, close }
+  return { read, prepare, readPixels, readUnscaled, remember, close }
 }

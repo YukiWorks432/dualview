@@ -50,6 +50,20 @@ interface PairWorkspace {
   height: number
   readback: TimelineDiffRequest['readback']
   packed: OffscreenCanvasRenderingContext2D | null
+  batched: OffscreenCanvasRenderingContext2D | null
+  batchContextLost: boolean
+  setPackedOffset?: (offset: number) => void
+}
+
+// 描画面と取得配列は、640×360の8組分までに抑える。
+const MAX_BATCH_PIXELS_PER_SOURCE = 640 * 360 * 8
+const MAX_BATCH_HEIGHT = 8192
+const GPU_READBACK_BATCH_SIZE = 8
+
+interface PendingPair {
+  index: number
+  a: FrameRequest
+  b: FrameRequest
 }
 
 interface FrameReader {
@@ -238,6 +252,23 @@ function getComparisonSize(
   }
 }
 
+function supportsAcceleratedDrawing(): boolean {
+  try {
+    // 大きな性能低下を検出したブラウザーでは WebGL コンテキストが作られない。
+    // 2D 描画や動画デコーダーの実装を直接示す値ではない。
+    const gl = new OffscreenCanvas(1, 1).getContext('webgl2', {
+      failIfMajorPerformanceCaveat: true,
+    })
+    const release = gl?.getExtension('WEBGL_lose_context')
+    if (!release || !gl) return false
+    const available = !gl.isContextLost()
+    release.loseContext()
+    return available
+  } catch {
+    return false
+  }
+}
+
 async function createPairWorkspace(
   clipA: TimelineClip,
   clipB: TimelineClip,
@@ -261,6 +292,23 @@ async function createPairWorkspace(
   }
 
   try {
+    const batchSize = Math.min(
+      request.readbackBatchSize ?? 1,
+      Math.floor(MAX_BATCH_PIXELS_PER_SOURCE / (size.width * size.height)),
+      Math.floor(MAX_BATCH_HEIGHT / (size.height * 2)),
+    )
+    const batched =
+      request.resolution === 'standard' &&
+      batchSize > 1 &&
+      !clipA.reverse &&
+      !clipB.reverse &&
+      !sourceA.hasAlpha &&
+      !sourceB.hasAlpha
+        ? new OffscreenCanvas(size.width, size.height * 2 * batchSize).getContext('2d', {
+            alpha: false,
+            willReadFrequently: request.frequentReadback,
+          })
+        : null
     const scale =
       request.separateScale &&
       request.resolution === 'standard' &&
@@ -272,10 +320,15 @@ async function createPairWorkspace(
         (m) =>
           m.avcKeyTimes && m.orderedRead && m.displayWidth === 3840 && m.displayHeight === 2160,
       )
-        ? createUhdScaler(request.frequentReadback, profile, aligned && readback === 'packed')
+        ? createUhdScaler(
+            request.frequentReadback,
+            profile,
+            aligned && readback === 'packed',
+            batched,
+          )
         : null
     const packed = scale?.packed ?? null
-    return {
+    const pair: PairWorkspace = {
       clipA,
       clipB,
       a: createFrameReader(
@@ -300,9 +353,20 @@ async function createPairWorkspace(
       ),
       readback: aligned && scale ? readback : 'individual',
       packed,
+      batched,
+      batchContextLost: false,
+      setPackedOffset: packed ? scale?.setPackedOffset : undefined,
       width: size.width,
       height: size.height,
     }
+    batched?.canvas.addEventListener(
+      'contextlost',
+      () => {
+        pair.batchContextLost = true
+      },
+      { once: true },
+    )
+    return pair
   } catch (error) {
     openedA.input.dispose()
     openedB.input.dispose()
@@ -381,37 +445,24 @@ function makeScore(
 }
 
 async function readPair(
-  { a, b, width, height, readback, packed }: PairWorkspace,
+  { a, b, width, height, readback, packed, setPackedOffset }: PairWorkspace,
   frameA: FrameRequest,
   frameB: FrameRequest,
   profile?: TimelineDiffProfile,
 ) {
+  setPackedOffset?.(0)
   if (readback === 'individual') {
-    const results = await Promise.allSettled([a.pixels.read(frameA), b.pixels.read(frameB)])
-    const [left, right] = results
-    if (left.status === 'rejected') throw left.reason
-    if (right.status === 'rejected') throw right.reason
-    return [left.value, right.value] as const
+    return settlePair(a.pixels.read(frameA), b.pixels.read(frameB))
   }
 
-  const [left, right] = await Promise.allSettled([
+  const [leftFrame, rightFrame] = await settlePair(
     a.pixels.prepare(frameA),
     b.pixels.prepare(frameB),
-  ])
-  if (left.status === 'rejected') throw left.reason
-  if (right.status === 'rejected') throw right.reason
-  const leftFrame = left.value
-  const rightFrame = right.value
+  )
   const packedA = packed !== null && leftFrame.canvas === packed.canvas
   const packedB = packed !== null && rightFrame.canvas === packed.canvas
   if (packed && (packedA || packedB) && packed.isContextLost()) {
-    const [aResult, bResult] = await Promise.allSettled([
-      a.pixels.readUnscaled(frameA),
-      b.pixels.readUnscaled(frameB),
-    ])
-    if (aResult.status === 'rejected') throw aResult.reason
-    if (bResult.status === 'rejected') throw bResult.reason
-    return [aResult.value, bResult.value] as const
+    return readUnscaledPair({ a, b }, frameA, frameB)
   }
   if (packed && packedA && packedB) {
     const start = profile ? performance.now() : 0
@@ -431,6 +482,46 @@ async function readPair(
     a.pixels.readPixels(leftFrame, 0, packedA ? height : undefined),
     b.pixels.readPixels(rightFrame, packedB ? height : 0, packedB ? height : undefined),
   ] as const
+}
+
+// canvasの再利用や解放に進む前に、失敗した場合も両側の取得終了を待つ。
+async function settlePair<T>(a: Promise<T>, b: Promise<T>) {
+  const [left, right] = await Promise.allSettled([a, b])
+  if (left.status === 'rejected') throw left.reason
+  if (right.status === 'rejected') throw right.reason
+  return [left.value, right.value] as const
+}
+
+function readUnscaledPair(
+  { a, b }: Pick<PairWorkspace, 'a' | 'b'>,
+  frameA: FrameRequest,
+  frameB: FrameRequest,
+) {
+  return settlePair(a.pixels.readUnscaled(frameA), b.pixels.readUnscaled(frameB))
+}
+
+async function drawBatchPair(
+  pair: PairWorkspace,
+  surface: OffscreenCanvasRenderingContext2D,
+  frameA: FrameRequest,
+  frameB: FrameRequest,
+  y: number,
+) {
+  const { a, b, width, height, packed } = pair
+  pair.setPackedOffset?.(y)
+  const prepared = await settlePair(a.pixels.prepare(frameA), b.pixels.prepare(frameB))
+  const frames =
+    packed?.isContextLost() && prepared.some((frame) => frame.canvas === packed.canvas)
+      ? (await readUnscaledPair(pair, frameA, frameB)).map((pixels) => ({ pixels }))
+      : prepared
+  for (const [side, frame] of frames.entries()) {
+    const destinationY = y + side * height
+    if (frame.pixels) {
+      surface.putImageData(new ImageData(frame.pixels.data, width, height), 0, destinationY)
+    } else if ('canvas' in frame && frame.canvas !== surface.canvas) {
+      surface.drawImage(frame.canvas, 0, destinationY)
+    }
+  }
 }
 
 async function analyze(
@@ -465,6 +556,7 @@ async function analyze(
   let fallback: { reason: string; index: number } | undefined
   let processedFrames = 0
   let totalFrames = 0
+  let eventTimes: number[] = []
   let batch: TimelineDiffFrameScore[] = []
   let lastProgressAt = Date.now()
   let batchStart = 0
@@ -482,7 +574,104 @@ async function analyze(
     lastProgressAt = Date.now()
   }
 
+  const pending: PendingPair[] = []
+
+  function compareScore(
+    index: number,
+    pair: PairWorkspace,
+    a: Uint8ClampedArray,
+    b: Uint8ClampedArray,
+    opaque: boolean,
+  ) {
+    const start = profile ? performance.now() : 0
+    const histogram = calculateTimelineDiffHistogram(a, b, opaque)
+    if (profile) profile.compareMs += performance.now() - start
+    const score = makeScore(
+      eventTimes[index],
+      eventTimes[index + 1],
+      pair.clipA,
+      pair.clipB,
+      'compared',
+      undefined,
+      timelineDiffHistogramRate(histogram, request.colorThreshold),
+    )
+    score.histogram = histogram
+    return score
+  }
+
+  function appendScore(index: number, score: TimelineDiffFrameScore) {
+    if (message.type === 'tail' && score.status !== 'compared') {
+      throw new Error(score.reason ?? 'Parallel frame comparison failed')
+    }
+    if (index !== batchStart + batch.length) flushProgress()
+    if (batch.length === 0) batchStart = index
+    batch.push(score)
+    processedFrames++
+  }
+
+  async function flushPending() {
+    if (!workspace?.batched || pending.length === 0) return
+    assertNotCancelled(jobId)
+    const pair = workspace
+    const { batched, width, height } = workspace
+    const start = profile ? performance.now() : 0
+    let data: Uint8ClampedArray<ArrayBuffer>
+    try {
+      if (pair.batchContextLost || batched.isContextLost()) {
+        throw new Error('Batch readback canvas was lost')
+      }
+      data = batched.getImageData(0, 0, width, height * 2 * pending.length).data
+      if (pair.batchContextLost) throw new Error('Batch readback canvas was lost')
+    } catch {
+      // 共有面を失った場合は、保留した分だけ時刻指定の取得でやり直す。
+      pair.batched = null
+      if (tails.length) {
+        fallback = { reason: 'parent-error', index: pending[0].index }
+        stopTails()
+      }
+      for (const { index, a, b } of pending.splice(0)) {
+        assertNotCancelled(jobId)
+        try {
+          const [left, right] = await readUnscaledPair(pair, a, b)
+          assertNotCancelled(jobId)
+          appendScore(
+            index,
+            compareScore(index, pair, left.data, right.data, left.opaque && right.opaque),
+          )
+        } catch (error) {
+          assertNotCancelled(jobId)
+          appendScore(
+            index,
+            makeScore(
+              eventTimes[index],
+              eventTimes[index + 1],
+              pair.clipA,
+              pair.clipB,
+              'error',
+              error instanceof Error ? error.message : 'Frame comparison failed',
+            ),
+          )
+        }
+      }
+      return
+    }
+    if (profile) {
+      profile.readbackMs += performance.now() - start
+      profile.readbacks++
+    }
+    const area = width * height * 4
+    for (const [slot, { index, a, b }] of pending.splice(0).entries()) {
+      const offset = slot * area * 2
+      const left = data.subarray(offset, offset + area)
+      const right = data.subarray(offset + area, offset + area * 2)
+      appendScore(index, compareScore(index, pair, left, right, true))
+      pair.a.pixels.remember(a.timing, left, true)
+      pair.b.pixels.remember(b.timing, right, true)
+    }
+  }
+
   const disposeWorkspace = async () => {
+    if (pending.length) await flushPending()
     if (!workspace) return
     const { a, b } = workspace
     workspace = null
@@ -499,6 +688,17 @@ async function analyze(
       throw new UnsupportedMediaError('Add video clips to both A and B tracks before analysis')
     }
 
+    // 後半 Worker へも同じ組数を渡し、判定のためのコンテキストを増やさない。
+    request.readbackBatchSize ??=
+      !request.readback &&
+      request.resolution === 'standard' &&
+      request.sources.every((source) => source.type === 'video' && !source.hasAlpha) &&
+      request.clipsA.every((clip) => !clip.reverse) &&
+      request.clipsB.every((clip) => !clip.reverse) &&
+      supportsAcceleratedDrawing()
+        ? GPU_READBACK_BATCH_SIZE
+        : 1
+
     const metadataStart = profile ? performance.now() : 0
     const scanList = [...mediaIds]
       .map((id) => sources.get(id))
@@ -507,7 +707,7 @@ async function analyze(
       message.type === 'tail'
         ? message.metadata
         : await scanSources(scanList, jobId, request.resolution === 'standard')
-    const eventTimes =
+    eventTimes =
       message.type === 'tail'
         ? message.eventTimes
         : collectTimelineDiffEventTimes(
@@ -572,7 +772,10 @@ async function analyze(
     }
     for (let index = firstIndex; index < endIndex; index++) {
       // 再生中も解析を進める。停止・シーク時は先読みを解放し、連続操作が終わるのを待つ。
-      if (playing) await new Promise<void>((resolve) => setTimeout(resolve, 80))
+      if (playing) {
+        if (pending.length) await flushPending()
+        await new Promise<void>((resolve) => setTimeout(resolve, 80))
+      }
       if (!playing && performance.now() < previewUntil) {
         await disposeWorkspace()
         while (!playing && performance.now() < previewUntil) {
@@ -582,8 +785,8 @@ async function analyze(
       }
       assertNotCancelled(jobId)
       if (tails.length && index === split) {
-        flushProgress()
         await disposeWorkspace()
+        flushProgress()
         const waitStart = profile ? performance.now() : 0
         await Promise.all(tails.map((tail) => tail.wait()))
         if (profile) profile.tailWaitMs += performance.now() - waitStart
@@ -595,8 +798,8 @@ async function analyze(
         stopTails()
       }
       if (finished[index]) {
-        flushProgress()
         await disposeWorkspace()
+        flushProgress()
         const next = finished.indexOf(0, index)
         const limit = tails.length && split !== null && index < split ? split : endIndex
         index = (next === -1 ? limit : Math.min(next, limit)) - 1
@@ -690,26 +893,44 @@ async function analyze(
             assertNotCancelled(jobId)
             // poolSize が1のため、両側を読み終えるまで反復を進めない。
             const frameStart = profile ? performance.now() : 0
+            if (workspace.batched && index !== firstIndex) {
+              const previous = pending.at(-1)
+              if (previous?.a.timing === frameA.timing || previous?.b.timing === frameB.timing) {
+                await flushPending()
+              }
+            }
+            const { batched, height } = workspace
+            if (batched && index !== firstIndex) {
+              const y = pending.length * height * 2
+              await drawBatchPair(workspace, batched, frameA, frameB, y)
+              assertNotCancelled(jobId)
+              if (profile) profile.frameWaitMs += performance.now() - frameStart
+              pending.push({ index, a: frameA, b: frameB })
+              if (
+                y + height * 2 === batched.canvas.height ||
+                Date.now() - lastProgressAt >= 500 ||
+                batch.length + pending.length >= 1024
+              ) {
+                await flushPending()
+                if (batch.length >= 1024 || Date.now() - lastProgressAt >= 500) flushProgress()
+              }
+              // 描画済みのフレームが連続して即時に返っても、中止を受け取る機会を設ける。
+              const yieldEvery = Math.min(16, batched.canvas.height / (height * 2))
+              if ((index + 1) % yieldEvery === 0) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 0))
+              }
+              continue
+            }
             const [resultA, resultB] = await readPair(workspace, frameA, frameB, profile)
             if (profile) profile.frameWaitMs += performance.now() - frameStart
             assertNotCancelled(jobId)
-            const compareStart = profile ? performance.now() : 0
-            const histogram = calculateTimelineDiffHistogram(
+            score = compareScore(
+              index,
+              workspace,
               resultA.data,
               resultB.data,
               resultA.opaque && resultB.opaque,
             )
-            if (profile) profile.compareMs += performance.now() - compareStart
-            score = makeScore(
-              startTime,
-              endTime,
-              clipA,
-              clipB,
-              'compared',
-              undefined,
-              timelineDiffHistogramRate(histogram, request.colorThreshold),
-            )
-            score.histogram = histogram
           } catch (error) {
             if (error instanceof CancelledAnalysisError) throw error
             score = makeScore(
@@ -725,6 +946,7 @@ async function analyze(
         }
       }
 
+      if (pending.length) await flushPending()
       if (tails.length && score.status !== 'compared') {
         // 並列時の資源不足と素材固有の失敗を区別するため、単独で同じ区間を再試行する。
         fallback = { reason: 'parent-error', index }
@@ -732,12 +954,7 @@ async function analyze(
         index--
         continue
       }
-      if (message.type === 'tail' && score.status !== 'compared') {
-        throw new Error(score.reason ?? 'Parallel frame comparison failed')
-      }
-      if (batch.length === 0) batchStart = index
-      batch.push(score)
-      processedFrames++
+      appendScore(index, score)
       if (index === firstIndex && canSplit && score.status !== 'compared') {
         fallback = { reason: 'first-frame', index }
       }
@@ -804,6 +1021,7 @@ async function analyze(
       if (index % 16 === 15) await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
 
+    if (pending.length) await flushPending()
     outcome = {
       type: 'finished',
       jobId,
@@ -840,6 +1058,7 @@ async function analyze(
     }
   } finally {
     stopTails()
+    pending.length = 0
     await disposeWorkspace()
     jobs.delete(jobId)
   }
