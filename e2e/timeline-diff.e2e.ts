@@ -263,6 +263,110 @@ test('keeps a one-frame change and exposes its exact interval on hover', async (
   await expect(lane).toHaveAttribute('title', /0\.250–0\.500s.*100\.00%/)
 })
 
+test('shows peak thumbnails before analysis completes, seeks and clears them on replacement', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addInitScript(() => {
+    // Keep the tiny fixture's real progress and delay its completion notification until inspected.
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        if (!String(url).includes('timelineDiff.worker')) return
+        this.addEventListener('message', (event) => {
+          if (event.data.type !== 'finished' || !event.isTrusted) return
+          event.stopImmediatePropagation()
+          window.addEventListener(
+            'release-analysis-finish',
+            () => {
+              this.dispatchEvent(new MessageEvent('message', { data: event.data }))
+            },
+            { once: true },
+          )
+        })
+      }
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'difference-a.webm')
+  await uploadToTrack(page, 'Media B', 'difference-brief.webm')
+  await page.setViewportSize({ width: 320, height: 640 })
+
+  const trigger = page.getByRole('button', { name: 'Difference list' })
+  await expect(trigger).toBeInViewport({ ratio: 1 })
+  await trigger.press('Enter')
+  const panel = page.getByRole('dialog', { name: 'Difference list' })
+  await expect(panel.getByRole('status')).toHaveText(
+    '1 highlighted interval · Analysis in progress',
+  )
+  const row = panel.getByRole('button', { name: /Start 0.250 s Duration 0.250 s Peak 100.0%/ })
+  await expect(row).toBeVisible()
+  const tones = async () =>
+    row.getByRole('img').evaluateAll((elements) =>
+      elements.map((element) => {
+        const image = element as HTMLImageElement
+        if (!image.complete || !image.naturalWidth) return null
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 1
+        const context = canvas.getContext('2d')!
+        context.drawImage(image, 0, 0, 1, 1)
+        return context.getImageData(0, 0, 1, 1).data[0] > 220 ? 'white' : 'black'
+      }),
+    )
+  // The three-frame fixture changes only B’s middle frame from black to white.
+  await expect.poll(tones).toEqual(['black', 'white', 'white'])
+  await page.evaluate(() => window.dispatchEvent(new Event('release-analysis-finish')))
+  await expect(panel.getByRole('status')).toHaveText('1 highlighted interval')
+  await row.press('Enter')
+  await expect(panel).toBeHidden()
+
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+        return usePlaybackStore.getState().currentTime
+      }),
+    )
+    .toBeCloseTo(0.375, 6)
+  await expect
+    .poll(() =>
+      page.locator('video[data-track]').evaluateAll((elements) =>
+        elements
+          .map((element) => {
+            const video = element as HTMLVideoElement
+            if (video.seeking || video.readyState < 2 || Math.abs(video.currentTime - 0.375) > 1e-5)
+              return null
+            const canvas = document.createElement('canvas')
+            canvas.width = canvas.height = 1
+            const context = canvas.getContext('2d')!
+            context.drawImage(video, 0, 0, 1, 1)
+            return [
+              video.dataset.track,
+              context.getImageData(0, 0, 1, 1).data[0] > 220 ? 'white' : 'black',
+            ]
+          })
+          .sort(),
+      ),
+    )
+    .toEqual([
+      ['a', 'black'],
+      ['b', 'white'],
+    ])
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByRole('slider', { name: 'Pixel difference threshold' }).press('ArrowRight')
+  await trigger.click()
+  await expect.poll(tones).toEqual(['black', 'white', 'white'])
+  await page.keyboard.press('Escape')
+  await page.locator('[data-clip]').nth(1).click({ button: 'right' })
+  await page.getByText('Replace Media', { exact: true }).hover()
+  await page.getByRole('button', { name: 'difference-a.webm', exact: true }).click()
+  await trigger.click()
+  await expect(panel.getByText('No highlighted intervals.')).toBeVisible()
+  await expect(panel.getByRole('img')).toHaveCount(0)
+})
+
 test('calibrates compression-only differences on the default thresholds', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')

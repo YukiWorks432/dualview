@@ -1,0 +1,161 @@
+import { List } from 'lucide-react'
+import { memo, useEffect, useLayoutEffect, useState } from 'react'
+
+import { requestTimelineDiffThumbnails } from '../../hooks/useTimelineDiff'
+import type { TimelineDiffThumbnail } from '../../lib/media/timelineDiffThumbnails'
+import { usePlaybackStore } from '../../stores/playbackStore'
+import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog'
+
+const pageSize = 8
+const controlClass =
+  'surface-control ui-radius-sm border px-2 py-1 text-text-secondary disabled:opacity-40'
+
+export function TimelineDiffList() {
+  const [open, setOpen] = useState(false)
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger
+        className="surface-control ui-radius-sm inline-flex h-6 items-center gap-1 border px-1.5 text-text-secondary"
+        aria-label="Difference list"
+      >
+        <List className="h-3 w-3" aria-hidden="true" />
+        Differences
+      </DialogTrigger>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 p-3">
+        <DialogTitle className="pr-9 text-sm font-medium">Difference list</DialogTitle>
+        {open && <DifferenceListRows onSelect={() => setOpen(false)} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
+  const segments = useTimelineDiffStore((state) => state.segments)
+  const status = useTimelineDiffStore((state) => state.status)
+  const fingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
+  const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
+  const thumbnails = useTimelineDiffStore((state) => state.thumbnails)
+  const [requestedPage, setPage] = useState(0)
+  const lastPage = Math.max(0, Math.ceil(segments.length / pageSize) - 1)
+  const page = Math.min(lastPage, requestedPage)
+  const rows = segments.slice(page * pageSize, (page + 1) * pageSize)
+  const timeKey = rows.map((segment) => segment.maxDifferenceTime).join(',')
+  const [unavailable, setUnavailable] = useState<{ key: string; times: number[] }>()
+  const requestKey = JSON.stringify([fingerprint, colorThreshold, timeKey])
+
+  useLayoutEffect(() => {
+    if (!fingerprint || !timeKey) return
+    const store = useTimelineDiffStore.getState()
+    store.setDisplayedThumbnailTimes(timeKey.split(',').map(Number))
+    return () => store.setDisplayedThumbnailTimes([])
+  }, [fingerprint, timeKey])
+
+  useEffect(() => {
+    if (!fingerprint || !timeKey) return
+    const { displayedThumbnailTimes, thumbnails } = useTimelineDiffStore.getState()
+    const missing = [...displayedThumbnailTimes].filter((time) => !thumbnails.has(time))
+    if (!missing.length) return
+    return requestTimelineDiffThumbnails(fingerprint, missing, (time) => {
+      setUnavailable((previous) => ({
+        key: requestKey,
+        times: [...(previous?.key === requestKey ? previous.times : []), time],
+      }))
+    })
+  }, [fingerprint, timeKey, requestKey])
+
+  const running = status === 'analyzing' || status === 'cancelling'
+  return (
+    <>
+      <p className="text-xs text-text-secondary" role="status">
+        {segments.length} highlighted {segments.length === 1 ? 'interval' : 'intervals'}
+        {running && ' · Analysis in progress'}
+      </p>
+      {rows.length ? (
+        <ol aria-label="Highlighted intervals" className="min-h-0 space-y-2 overflow-y-auto pr-1">
+          {rows.map((segment) => {
+            const time = segment.maxDifferenceTime
+            const thumbnail = thumbnails.get(time)
+            const failed = unavailable?.key === requestKey && unavailable.times.includes(time)
+            return (
+              <li key={segment.startTime}>
+                <button
+                  type="button"
+                  className="surface-control ui-radius-sm flex w-full flex-col gap-2 border p-2 text-left text-xs text-text-primary hover:bg-surface-hover"
+                  onClick={() => {
+                    usePlaybackStore.getState().seek(time, { exact: true })
+                    onSelect()
+                  }}
+                >
+                  <span className="flex flex-wrap gap-x-3 gap-y-1">
+                    <span>Start {segment.startTime.toFixed(3)} s</span>
+                    <span>Duration {(segment.endTime - segment.startTime).toFixed(3)} s</span>
+                    <span>Peak {(segment.maxDifferenceRate * 100).toFixed(1)}%</span>
+                  </span>
+                  {thumbnail ? (
+                    <DifferenceThumbnails thumbnail={thumbnail} />
+                  ) : (
+                    <span className="text-text-muted">
+                      {failed ? 'Thumbnails unavailable' : 'Loading thumbnails…'}
+                    </span>
+                  )}
+                </button>
+              </li>
+            )
+          })}
+        </ol>
+      ) : (
+        <p className="text-xs text-text-muted">No highlighted intervals{running ? ' yet.' : '.'}</p>
+      )}
+      {lastPage > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            className={controlClass}
+            disabled={page === 0}
+            onClick={() => setPage(page - 1)}
+          >
+            Previous page
+          </button>
+          <span>
+            {page + 1} / {lastPage + 1}
+          </span>
+          <button
+            type="button"
+            className={controlClass}
+            disabled={page === lastPage}
+            onClick={() => setPage(page + 1)}
+          >
+            Next page
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+const DifferenceThumbnails = memo(function DifferenceThumbnails({
+  thumbnail,
+}: {
+  thumbnail: TimelineDiffThumbnail
+}) {
+  return (
+    <span className="grid w-full grid-cols-3 gap-2">
+      {['A', 'B', 'Difference mask'].map((label, index) => (
+        <span key={label} className="grid gap-1 text-[10px] text-text-secondary">
+          <img
+            ref={(image) => {
+              if (!image) return
+              const url = URL.createObjectURL(thumbnail.images[index])
+              image.src = url
+              return () => URL.revokeObjectURL(url)
+            }}
+            alt={label}
+            className="h-16 w-full bg-black/30 object-contain"
+          />
+          <span aria-hidden="true">{label}</span>
+        </span>
+      ))}
+    </span>
+  )
+})

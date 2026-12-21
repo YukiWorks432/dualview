@@ -13,6 +13,7 @@ import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
 import { Select } from '../ui/select'
+import { TimelineDiffList } from './TimelineDiffList'
 
 function statusLabel(status: string): string {
   switch (status) {
@@ -134,6 +135,7 @@ export function TimelineDiffControls() {
           aria-label="Highlighted interval navigation"
           className="ml-auto inline-flex shrink-0 items-center gap-1"
         >
+          <TimelineDiffList />
           <button
             onClick={() => navigateTimelineDiffHighlight('previous')}
             disabled={!hasHighlights}

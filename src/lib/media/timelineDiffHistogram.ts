@@ -29,35 +29,45 @@ export function calculateTimelineDiffHistogram(
   const counts = new Uint32Array(102)
   const a32 = new Uint32Array(a.buffer, a.byteOffset, pixelCount)
   const b32 = new Uint32Array(b.buffer, b.byteOffset, pixelCount)
-  for (let pixel = 0, offset = 0; pixel < pixelCount; pixel++, offset += 4) {
+  for (let pixel = 0; pixel < pixelCount; pixel++) {
     if (a32[pixel] === b32[pixel]) continue
-    const alphaA = a[offset + 3]
-    const alphaB = b[offset + 3]
-    const bucket =
-      alphaA === 255 && alphaB === 255
-        ? opaqueBucket(
-            a[offset],
-            a[offset + 1],
-            a[offset + 2],
-            b[offset],
-            b[offset + 1],
-            b[offset + 2],
-          )
-        : transparentBucket(
-            a[offset],
-            a[offset + 1],
-            a[offset + 2],
-            alphaA,
-            b[offset],
-            b[offset + 1],
-            b[offset + 2],
-            alphaB,
-            pixel,
-          )
-    const alphaBucket = bothOpaque ? 0 : ALPHA_BUCKETS[Math.abs(alphaA - alphaB)]
-    counts[Math.max(bucket, alphaBucket)]++
+    counts[timelineDiffPixelBucket(a, b, pixel, bothOpaque)]++
   }
   return { counts, pixelCount }
+}
+
+export function timelineDiffPixelBucket(
+  a: Uint8Array | Uint8ClampedArray,
+  b: Uint8Array | Uint8ClampedArray,
+  pixel: number,
+  bothOpaque: boolean,
+): number {
+  const offset = pixel * 4
+  const alphaA = a[offset + 3]
+  const alphaB = b[offset + 3]
+  const bucket =
+    alphaA === 255 && alphaB === 255
+      ? opaqueBucket(
+          a[offset],
+          a[offset + 1],
+          a[offset + 2],
+          b[offset],
+          b[offset + 1],
+          b[offset + 2],
+        )
+      : transparentBucket(
+          a[offset],
+          a[offset + 1],
+          a[offset + 2],
+          alphaA,
+          b[offset],
+          b[offset + 1],
+          b[offset + 2],
+          alphaB,
+          pixel,
+        )
+  const alphaBucket = bothOpaque ? 0 : ALPHA_BUCKETS[Math.abs(alphaA - alphaB)]
+  return Math.max(bucket, alphaBucket)
 }
 
 const ALPHA_BUCKETS = Uint8Array.from({ length: 256 }, (_, delta) => Math.ceil((delta * 100) / 255))

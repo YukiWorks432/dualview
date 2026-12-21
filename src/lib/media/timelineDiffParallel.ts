@@ -1,5 +1,6 @@
 import type { MediaType, TimelineClip } from '../../types'
 import type { FrameTiming, TimelineDiffFrameInterval, TimelineDiffFrameScore } from './timelineDiff'
+import type { TimelineDiffThumbnail } from './timelineDiffThumbnails'
 
 export interface TimelineDiffSource {
   id: string
@@ -22,6 +23,7 @@ export interface TimelineDiffRequest {
   clipsB: TimelineClip[]
   sources: TimelineDiffSource[]
   colorThreshold: number
+  thumbnailAreaThreshold?: number
   resolution: 'standard' | 'detailed'
 }
 
@@ -42,6 +44,7 @@ export interface IndexRange {
 export interface TimelineDiffRange {
   startIndex: number
   frames: TimelineDiffFrameScore[]
+  thumbnails?: { colorThreshold: number; entries: TimelineDiffThumbnail[] }
 }
 
 export interface ResumePoint {
