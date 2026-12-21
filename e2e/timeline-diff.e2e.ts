@@ -91,7 +91,7 @@ async function sampleFrameDifferenceRates(
     await expect
       .poll(async () => {
         const title = await lane.getAttribute('title')
-        const interval = /^(?<start>[\d.]+)–(?<end>[\d.]+)s.*Frame difference: [\d.]+%/.exec(
+        const interval = /^(?<start>[\d.]+)–(?<end>[\d.]+)s.*Frame difference: <?[\d.]+%/.exec(
           title ?? '',
         )
         return (
@@ -106,7 +106,7 @@ async function sampleFrameDifferenceRates(
   expect(titles).toHaveLength(frameCount)
   expect(new Set(titles).size).toBe(frameCount)
   return titles.map((title) => {
-    const match = /Frame difference: ([\d.]+)%/.exec(title)
+    const match = /Frame difference: <?([\d.]+)%/.exec(title)
     expect(match, title).not.toBeNull()
     return Number(match?.[1] ?? 0)
   })
@@ -431,7 +431,7 @@ test('shows peak thumbnails before analysis completes, seeks and clears them on 
   await trigger.press('Enter')
   const panel = page.getByRole('dialog', { name: 'Difference list' })
   await expect(panel.getByRole('status')).toHaveText(
-    '1 highlighted interval · Analysis in progress',
+    /Analysis in progress · Scanned \d+% · 1 highlighted interval/,
   )
   const row = panel.getByRole('button', { name: /Start 0.250 s Duration 0.250 s Peak 100.0%/ })
   await expect(row).toBeVisible()
@@ -450,7 +450,7 @@ test('shows peak thumbnails before analysis completes, seeks and clears them on 
   // The three-frame fixture changes only B’s middle frame from black to white.
   await expect.poll(tones).toEqual(['black', 'white', 'white'])
   await page.evaluate(() => window.dispatchEvent(new Event('release-analysis-finish')))
-  await expect(panel.getByRole('status')).toHaveText('1 highlighted interval')
+  await expect(panel.getByRole('status')).toHaveText('Analysis complete · 1 highlighted interval')
   await row.press('Enter')
   await expect(panel).toBeHidden()
 
@@ -515,7 +515,7 @@ test('shows peak thumbnails before analysis completes, seeks and clears them on 
   await page.getByText('Replace Media', { exact: true }).hover()
   await page.getByRole('button', { name: 'difference-a.webm', exact: true }).click()
   await trigger.click()
-  await expect(panel.getByText('No highlighted intervals.')).toBeVisible()
+  await expect(panel.getByRole('status')).toContainText('Outdated results')
   await expect(panel.getByRole('img')).toHaveCount(0)
 })
 
@@ -528,6 +528,11 @@ test('calibrates compression-only differences on the default thresholds', async 
   await uploadToTrack(page, 'Media B', 'quality-low.webm')
   await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
 
+  await page.getByRole('button', { name: 'Difference list' }).click()
+  await expect(
+    page.getByRole('dialog').getByText('No highlighted intervals at the current thresholds.'),
+  ).toBeVisible()
+  await page.keyboard.press('Escape')
   // Give every source frame several CSS pixels so mouse coordinates cannot alias neighbors.
   await page.locator('[data-timeline-panel]').focus()
   for (let step = 0; step < 10; step++) await page.keyboard.press('Equal')
@@ -921,6 +926,17 @@ test('measures both resolutions on long high-resolution video and preserves lane
 
   await resolution.click()
   await page.getByRole('menuitemradio', { name: 'Full', exact: true }).click()
+  for (const width of [320, 1024, 1240, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 800 })
+    for (const control of [
+      resolution,
+      apply,
+      areaThreshold,
+      page.getByRole('button', { name: 'Discard', exact: true }),
+    ]) {
+      await expect(control).toBeInViewport({ ratio: 1 })
+    }
+  }
   const detailedStartedAt = Date.now()
   await page.evaluate(() => {
     Reflect.set(window, '__appliedResolutions', [])
@@ -1321,7 +1337,10 @@ test('差分区間へボタンとショートカットで移動できる', async
     await expect(next).toBeInViewport({ ratio: 1 })
     await expect(list).toBeInViewport({ ratio: 1 })
     const area = page.getByRole('slider', { name: 'Highlight area threshold' })
-    await area.scrollIntoViewIfNeeded()
+    await expect(
+      page.getByRole('button', { name: status === 'partial' ? 'Resume' : 'Cancel', exact: true }),
+    ).toBeInViewport({ ratio: 1 })
+    await expect(page.getByText(/^Scanned 99%/)).toBeInViewport({ ratio: 1 })
     await expect(area).toBeInViewport({ ratio: 1 })
     await reset()
     await next.click()
@@ -1343,4 +1362,58 @@ test('差分区間へボタンとショートカットで移動できる', async
     await page.keyboard.press('Alt+ArrowUp')
     await assertTime(9.95)
   }
+})
+
+test('keeps partial results distinct and returns to the inspected peak across pages', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const trigger = page.getByRole('button', { name: 'Difference list' })
+  await trigger.click()
+  const panel = page.getByRole('dialog', { name: 'Difference list' })
+  await expect(panel.getByRole('status')).toContainText('Not analyzed')
+  await page.keyboard.press('Escape')
+  await uploadToTrack(page, 'Media A', 'long-quality-high.webm')
+  await uploadToTrack(page, 'Media B', 'long-quality-low.webm')
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible()
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineDiffStore.setState({
+      status: 'partial',
+      progress: 35,
+      segments: Array.from({ length: 17 }, (_, i) => ({
+        startTime: i / 5,
+        endTime: i / 5 + 0.1,
+        maxDifferenceTime: i / 5 + 0.05,
+        maxDifferenceRate: 0.000001,
+      })),
+    })
+  })
+  await trigger.click()
+  await expect(panel.getByRole('status')).toContainText(
+    'Partial results · Scanned 35% · 17 highlighted intervals',
+  )
+  const rows = panel.getByRole('listitem')
+  await rows.last().scrollIntoViewIfNeeded()
+  await panel.getByRole('button', { name: 'Next page' }).click()
+  await expect(rows.first()).toBeInViewport({ ratio: 1 })
+  await expect(rows.first()).toContainText('Start 1.600 s')
+  await expect(rows.first()).toContainText('Peak <0.001%')
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    usePlaybackStore.getState().play()
+  })
+  await rows.last().getByRole('button').click()
+  await expect(panel).toBeHidden()
+  expect(
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      const { currentTime, isPlaying } = usePlaybackStore.getState()
+      return [currentTime, isPlaying]
+    }),
+  ).toEqual([3.05, false])
+  await trigger.click()
+  await expect(panel.getByText('2 / 3')).toBeVisible()
+  await expect(rows.last()).toBeInViewport({ ratio: 1 })
+  await expect(rows.last().getByRole('button')).toHaveAttribute('aria-current', 'true')
 })

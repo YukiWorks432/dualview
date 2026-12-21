@@ -93,7 +93,7 @@ highlighted intervals. Adjust thresholds and resolution as needed.
 Open the Differences list to see each highlighted interval's start, duration, peak difference,
 and the A, B, and difference mask thumbnails at the peak frame. Compared intervals appear during
 analysis. A mask pixel is white if its source area contains any difference, and black if the entire area matches.
-Select an interval or focus it with Tab and press Enter to seek to its peak frame. Missing thumbnails
+Select an interval or focus it with Tab and press Enter to pause at its peak frame. Previous and next also pause playback. Reopen the list at that frame to return to the corresponding row. Check scan progress for partial results and open Legend for the lane colors. Missing thumbnails
 load when their page is displayed, including after threshold changes.
 
 A dedicated Worker maps encoded frame timestamps through clip trims, playback speed, and reverse
