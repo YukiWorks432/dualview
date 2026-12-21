@@ -18,6 +18,7 @@
 | `partition-a.mp4` / `partition-b.mp4`                    | 64×64、10 fps、30秒のH.264。Bの10秒と20秒の前後に各3フレームの差分 | 3区間の結果の順序と末尾Worker失敗時の復帰、残りの範囲での再分割         |
 | `split-early-a.mp4`                                      | `split-a.mp4`のキーフレーム間隔を49枚に変更                        | 4.9秒から先行デコードして5秒で分割した場合の差分、再開                  |
 | `scale-uhd.mp4`                                          | 3840×2160、2 fps、3フレーム。細線と右端の変化を含むカラーバー      | 640×360に縮小した全画素の一致                                           |
+| `scale-dci.mp4`                                          | 4096×2160、2 fps、3フレーム。細線と右端の変化を含むカラーバー      | 640×338に縮小した全画素の一致                                           |
 | `playback-colors.webm` / `playback-colors.mov`           | 64×64、10 fps、4秒。2秒より前は赤、以降は青                        | シーク、クリップ境界、再読み込み後の実デコード画素と音声開始時刻        |
 
 `playback-colors.webm`には48 kHz・440 HzのモノラルOpus音声を含む。
@@ -100,6 +101,9 @@ done
 ffmpeg -f lavfi -i 'smptehdbars=s=3840x2160:r=2:d=1.5' \
   -vf "drawbox=x=157:y=93:w=2579:h=1173:t=1:color=white,drawbox=x=3834:y=0:w=6:h=2160:t=fill:color=black:enable='eq(n,1)'" \
   -an -c:v libx264 -pix_fmt yuv420p -g 12 -crf 22 -bf 2 -threads 1 scale-uhd.mp4
+ffmpeg -f lavfi -i 'smptehdbars=s=4096x2160:r=2:d=1.5' \
+  -vf "drawbox=x=157:y=93:w=2579:h=1173:t=1:color=white,drawbox=x=4090:y=0:w=6:h=2160:t=fill:color=black:enable='eq(n,1)'" \
+  -an -c:v libx264 -pix_fmt yuv420p -g 12 -crf 22 -bf 2 -threads 1 scale-dci.mp4
 ```
 
 ### 動画内音声の解析と取り消し

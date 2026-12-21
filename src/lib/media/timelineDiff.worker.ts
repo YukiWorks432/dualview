@@ -31,7 +31,7 @@ import {
   type TimelineDiffProfile,
   type TimelineDiffPriority,
 } from './timelineDiffParallel'
-import { createUhdScaler } from './timelineDiffScale'
+import { createTimelineDiffScaler, isSupportedHevcScaleDepth } from './timelineDiffScale'
 import {
   encodeTimelineDiffThumbnail,
   sampleTimelineDiffThumbnail,
@@ -205,6 +205,15 @@ async function readSourceMetadata(
     const packets: FrameTiming[] = []
     let hasDeltaFrames = false
     const codec = await track.getCodec()
+    let scaleFormat: SourceMetadata['scaleFormat']
+    if (collectKeys && !source.hasAlpha && displayHeight === 2160) {
+      if (codec === 'avc' && displayWidth === 3840) scaleFormat = 'uhd-avc'
+      if (codec === 'avc' && displayWidth === 4096) scaleFormat = 'dci-avc'
+      if (codec === 'hevc' && displayWidth === 3840) {
+        const config = await track.getDecoderConfig().catch(() => null)
+        if (isSupportedHevcScaleDepth(config?.description)) scaleFormat = 'uhd-hevc'
+      }
+    }
     const avcKeyTimes =
       collectKeys && !source.hasAlpha && codec === 'avc' ? new Set<number>() : undefined
     const overviewDecodeCosts = collectOverview ? new Map<number, number>() : undefined
@@ -224,6 +233,7 @@ async function readSourceMetadata(
     packets.sort((a, b) => a.timestamp - b.timestamp)
     return {
       avcKeyTimes,
+      scaleFormat,
       overviewDecodeCosts,
       frames: normalizeFrameTimings(packets, trackEnd),
       displayWidth,
@@ -311,6 +321,25 @@ function supportsAcceleratedDrawing(): boolean {
   }
 }
 
+function hasAlignedPresentation(
+  clipA: TimelineClip,
+  clipB: TimelineClip,
+  framesA: FrameTiming[],
+  framesB: FrameTiming[],
+): boolean {
+  return (
+    clipA.startTime === clipB.startTime &&
+    clipA.inPoint === clipB.inPoint &&
+    clipA.outPoint === clipB.outPoint &&
+    (clipA.speed || 1) === (clipB.speed || 1) &&
+    framesA.length === framesB.length &&
+    framesA.every(
+      (frame, index) =>
+        frame.timestamp === framesB[index].timestamp && frame.duration === framesB[index].duration,
+    )
+  )
+}
+
 async function createPairWorkspace(
   clipA: TimelineClip,
   clipB: TimelineClip,
@@ -356,24 +385,32 @@ async function createPairWorkspace(
             willReadFrequently: request.frequentReadback,
           })
         : null
-    const scale =
+    const scaleFormat = metadataA.scaleFormat
+    const canScale =
       request.separateScale &&
       request.resolution === 'standard' &&
       !clipA.reverse &&
       !clipB.reverse &&
-      !sourceA.hasAlpha &&
-      !sourceB.hasAlpha &&
-      [metadataA, metadataB].every(
-        (m) =>
-          m.avcKeyTimes && m.orderedRead && m.displayWidth === 3840 && m.displayHeight === 2160,
-      )
-        ? createUhdScaler(
-            request.frequentReadback,
-            profile,
-            aligned && readback === 'packed',
-            batched,
-          )
-        : null
+      scaleFormat &&
+      scaleFormat === metadataB.scaleFormat &&
+      metadataA.orderedRead &&
+      metadataB.orderedRead
+    const packedReadback =
+      canScale &&
+      readback === 'packed' &&
+      (scaleFormat === 'uhd-avc'
+        ? aligned
+        : hasAlignedPresentation(clipA, clipB, metadataA.frames, metadataB.frames))
+    const scale = canScale
+      ? createTimelineDiffScaler(
+          metadataA.displayWidth,
+          size.height,
+          request.frequentReadback,
+          profile,
+          Boolean(packedReadback),
+          batched,
+        )
+      : null
     const packed = scale?.packed ?? null
     const pair: PairWorkspace = {
       clipA,
@@ -400,7 +437,7 @@ async function createPairWorkspace(
         profile,
         Boolean(overviewLimit),
       ),
-      readback: aligned && scale ? readback : 'individual',
+      readback: packed || (aligned && scale && readback === 'paired') ? readback : 'individual',
       packed,
       batched,
       batchContextLost: false,
@@ -429,7 +466,7 @@ function createFrameReader(
   hasAlpha: boolean,
   orderedRead: boolean,
   clip: TimelineClip,
-  scale: ReturnType<typeof createUhdScaler>,
+  scale: ReturnType<typeof createTimelineDiffScaler>,
   y: number,
   profile?: TimelineDiffProfile,
   sparse = false,

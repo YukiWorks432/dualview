@@ -39,6 +39,7 @@ export interface SourceMetadata {
   displayWidth: number
   displayHeight: number
   orderedRead: boolean
+  scaleFormat?: 'uhd-avc' | 'dci-avc' | 'uhd-hevc'
   avcKeyTimes?: Set<number>
   overviewDecodeCosts?: Map<number, number>
   unsupportedReason?: string
