@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Loader2, Play, Square } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import {
   cancelTimelineDiffAnalysis,
@@ -10,6 +10,11 @@ import {
 import { buildTimelineDiffSegments } from '../../lib/media/timelineDiff'
 import { navigateTimelineDiffHighlight } from '../../lib/media/timelineDiffNavigation'
 import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParallel'
+import {
+  countScannedTimelineDiffFrames,
+  estimateTimelineDiffSeconds,
+  timelineDiffProgressPercent,
+} from '../../lib/media/timelineDiffProgress'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
@@ -39,24 +44,21 @@ function statusLabel(status: string): string {
 export function TimelineDiffControls() {
   const tracks = useTimelineStore((state) => state.tracks)
   const canResume = useTimelineDiffStore((state) => state.canResume)
-  const activeColor = useTimelineDiffStore((state) => state.colorThreshold)
+  const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
+  const setColorThreshold = useTimelineDiffStore((state) => state.setColorThreshold)
   const activeResolution = useTimelineDiffStore((state) => state.resolution)
   const fingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
   const [draft, setDraft] = useState<{
     fingerprint: string
-    color: number
     resolution: TimelineDiffResolution
   } | null>(null)
-  // プロジェクト・素材・設定が切り替わったら候補を破棄する。
   if (draft && draft.fingerprint !== fingerprint) setDraft(null)
-  const currentDraft = draft?.fingerprint === fingerprint ? draft : null
-  const colorThreshold = currentDraft?.color ?? activeColor
-  const resolution = currentDraft?.resolution ?? activeResolution
-  const changed = colorThreshold !== activeColor || resolution !== activeResolution
-  const willRestore = changed && canRestoreTimelineDiffSettings(colorThreshold, resolution)
-  const updateDraft = (color: number, resolution: TimelineDiffResolution) => {
-    if (fingerprint) setDraft({ fingerprint, color, resolution })
-    else useTimelineDiffStore.getState().applySettings(color, resolution)
+  const resolution = draft?.fingerprint === fingerprint ? draft.resolution : activeResolution
+  const changed = resolution !== activeResolution
+  const willRestore = changed && canRestoreTimelineDiffSettings(resolution)
+  const updateResolution = (resolution: TimelineDiffResolution) => {
+    if (fingerprint) setDraft({ fingerprint, resolution })
+    else useTimelineDiffStore.getState().setResolution(resolution)
   }
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const setAreaThreshold = useTimelineDiffStore((state) => state.setAreaThreshold)
@@ -66,6 +68,11 @@ export function TimelineDiffControls() {
   const confirmed = useTimelineDiffStore((state) => state.segments)
   const preview = useTimelineDiffStore((state) => state.preview)
   const completed = useTimelineDiffStore((state) => state.completedFrames)
+  const total = useTimelineDiffStore((state) => state.totalFrames)
+  const elapsedSeconds = useTimelineDiffStore((state) => state.elapsedSeconds)
+  const scanned = countScannedTimelineDiffFrames(completed, preview)
+  const scannedProgress = status === 'complete' ? 100 : timelineDiffProgressPercent(scanned, total)
+  const secondsLeft = useScanEstimate(status === 'analyzing', scanned)
   const provisional = useMemo(
     () =>
       buildTimelineDiffSegments(unconfirmedTimelineDiffFrames(preview, completed), areaThreshold),
@@ -76,6 +83,7 @@ export function TimelineDiffControls() {
     (tracks.find((track) => track.type === 'a')?.clips.length ?? 0) > 0 &&
     (tracks.find((track) => track.type === 'b')?.clips.length ?? 0) > 0
   const isRunning = status === 'analyzing' || status === 'cancelling'
+  const showScanSummary = isRunning || status === 'complete' || status === 'partial'
 
   return (
     <div
@@ -93,8 +101,15 @@ export function TimelineDiffControls() {
           <span className="font-medium text-text-secondary">A/B difference</span>
           <span className="text-text-muted" title={message ?? undefined}>
             {statusLabel(status)}
-            {status === 'analyzing' ? ` ${progress}% confirmed` : ''}
           </span>
+          {showScanSummary && (
+            <span className="text-text-muted" title={`${progress}% confirmed from the start`}>
+              Scanned {scannedProgress}%{secondsLeft !== null && ` · about ${secondsLeft} s left`}
+              {status === 'complete' &&
+                elapsedSeconds !== null &&
+                ` · ${elapsedSeconds.toFixed(1)} s`}
+            </span>
+          )}
           {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
           {canResume && (
             <button
@@ -161,17 +176,18 @@ export function TimelineDiffControls() {
         aria-label="Analysis settings"
         className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
       >
-        {provisional.length > 0 && (
+        {showScanSummary && (
           <span
             className="text-text-secondary"
-            title="Confirmed progress is shown separately. Provisional highlights may change."
+            title={provisional.length ? 'Provisional highlights may change.' : undefined}
           >
-            Provisional highlights: {provisional.length}
+            {confirmed.length + provisional.length} found
+            {provisional.length > 0 && ` (${provisional.length} provisional)`}
           </span>
         )}
         <label
           className="flex items-center gap-1 text-text-muted"
-          title="Pixel color threshold. Apply to analyze or restore a matching result."
+          title="Pixel color threshold. Updates existing results immediately."
         >
           Pixel{' '}
           <Slider
@@ -180,7 +196,7 @@ export function TimelineDiffControls() {
             max={1}
             step={0.01}
             value={colorThreshold}
-            onChange={(event) => updateDraft(Number(event.target.value), resolution)}
+            onChange={(event) => setColorThreshold(Number(event.target.value))}
             className="w-14 shrink-0"
           />
           <span className="w-7 text-text-secondary">{colorThreshold.toFixed(2)}</span>
@@ -209,7 +225,7 @@ export function TimelineDiffControls() {
           <Select
             aria-label="Analysis resolution"
             value={resolution}
-            onValueChange={(value) => updateDraft(colorThreshold, value as TimelineDiffResolution)}
+            onValueChange={(value) => updateResolution(value as TimelineDiffResolution)}
             options={[
               { value: 'standard', label: '640 px' },
               { value: 'detailed', label: 'Full' },
@@ -220,8 +236,7 @@ export function TimelineDiffControls() {
         {changed && (
           <>
             <span className="text-text-secondary">
-              Applied: {activeColor.toFixed(2)} ·{' '}
-              {activeResolution === 'standard' ? '640 px' : 'Full'}
+              Applied: {activeResolution === 'standard' ? '640 px' : 'Full'}
             </span>
             <button
               type="button"
@@ -229,7 +244,7 @@ export function TimelineDiffControls() {
               className="surface-control ui-radius-sm border px-1.5 disabled:opacity-40"
               onClick={() => {
                 setDraft(null)
-                useTimelineDiffStore.getState().applySettings(colorThreshold, resolution)
+                useTimelineDiffStore.getState().setResolution(resolution)
                 if (!willRestore) startTimelineDiffAnalysis()
               }}
             >
@@ -256,4 +271,42 @@ export function TimelineDiffControls() {
       </div>
     </div>
   )
+}
+
+function useScanEstimate(analyzing: boolean, scanned: number): number | null {
+  const jobId = useTimelineDiffStore((state) => state.jobId)
+  const previewPriorityUntil = useTimelineDiffStore((state) => state.previewPriorityUntil)
+  const [estimate, setEstimate] = useState<{
+    jobId: string
+    previewPriorityUntil: number
+    scanned: number
+    seconds: number | null
+  } | null>(null)
+
+  useEffect(() => {
+    if (!analyzing || !jobId || previewPriorityUntil === Infinity) return
+    const samples: { time: number; frames: number }[] = []
+    const timer = window.setInterval(() => {
+      const time = performance.now()
+      if (time < previewPriorityUntil) return
+      const { completedFrames, preview, totalFrames } = useTimelineDiffStore.getState()
+      const frames = countScannedTimelineDiffFrames(completedFrames, preview)
+      samples.push({ time, frames })
+      if (samples.length > 3) samples.shift()
+      setEstimate({
+        jobId,
+        previewPriorityUntil,
+        scanned: frames,
+        seconds: estimateTimelineDiffSeconds(samples, totalFrames),
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [analyzing, jobId, previewPriorityUntil])
+
+  return analyzing &&
+    estimate?.jobId === jobId &&
+    estimate.previewPriorityUntil === previewPriorityUntil &&
+    estimate.scanned <= scanned
+    ? estimate.seconds
+    : null
 }

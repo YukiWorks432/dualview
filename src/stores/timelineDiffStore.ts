@@ -3,10 +3,12 @@ import { create } from 'zustand'
 import {
   appendTimelineDiffSegments,
   buildTimelineDiffSegments,
+  timelineDiffScoreAtThreshold,
   type TimelineDiffFrameScore,
   type TimelineDiffSegment,
 } from '../lib/media/timelineDiff'
 import type { TimelineDiffRange } from '../lib/media/timelineDiffParallel'
+import { timelineDiffProgressPercent } from '../lib/media/timelineDiffProgress'
 
 export type TimelineDiffResolution = 'standard' | 'detailed'
 export type TimelineDiffAnalysisStatus =
@@ -29,6 +31,10 @@ interface TimelineDiffStore {
   progress: number
   completedFrames: number
   totalFrames: number
+  startedAt: number
+  elapsedSeconds: number | null
+  previewPriorityUntil: number
+  workerTime: number | undefined
   jobId: string | null
   sourceFingerprint: string | null
   frames: TimelineDiffFrameScore[]
@@ -36,7 +42,8 @@ interface TimelineDiffStore {
   preview: Record<number, TimelineDiffRange>
   savedTail: TimelineDiffRange | undefined
 
-  applySettings: (threshold: number, resolution: TimelineDiffResolution) => void
+  setColorThreshold: (threshold: number) => void
+  setResolution: (resolution: TimelineDiffResolution) => void
   setAreaThreshold: (threshold: number) => void
   beginAnalysis: (jobId: string, sourceFingerprint: string) => void
   resumeAnalysis: (jobId: string) => void
@@ -45,6 +52,7 @@ interface TimelineDiffStore {
     frames: TimelineDiffFrameScore[],
     completedFrames: number,
     totalFrames: number,
+    workerTime?: number,
   ) => void
   updatePreview: (jobId: string, partition: number, range: TimelineDiffRange | null) => void
   requestCancellation: (jobId: string) => void
@@ -68,6 +76,7 @@ type SavedResult = Pick<
   | 'progress'
   | 'completedFrames'
   | 'totalFrames'
+  | 'elapsedSeconds'
   | 'canResume'
   | 'savedTail'
 >
@@ -91,6 +100,7 @@ function saveResult(state: TimelineDiffStore) {
     progress,
     completedFrames,
     totalFrames,
+    elapsedSeconds,
     canResume,
     savedTail,
   } = state
@@ -103,6 +113,7 @@ function saveResult(state: TimelineDiffStore) {
     progress,
     completedFrames,
     totalFrames,
+    elapsedSeconds,
     canResume,
     savedTail,
   })
@@ -113,14 +124,11 @@ function clampThreshold(value: number): number {
   return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))
 }
 
-function markSettingsStale(
-  state: TimelineDiffStore,
-  updates: Partial<Pick<TimelineDiffStore, 'colorThreshold' | 'resolution'>>,
-) {
+function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffResolution) {
   const hasAnalysis = state.status !== 'idle' || state.frames.length > 0
   saveResult(state)
   return {
-    ...updates,
+    resolution,
     ...(hasAnalysis
       ? {
           status: 'stale' as const,
@@ -150,6 +158,10 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   progress: 0,
   completedFrames: 0,
   totalFrames: 0,
+  startedAt: 0,
+  elapsedSeconds: null,
+  previewPriorityUntil: 0,
+  workerTime: undefined,
   jobId: null,
   sourceFingerprint: null,
   frames: [],
@@ -157,12 +169,32 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   preview: {},
   savedTail: undefined,
 
-  applySettings: (threshold, resolution) =>
+  setResolution: (resolution) =>
+    set((state) =>
+      state.resolution === resolution ? state : markSettingsStale(state, resolution),
+    ),
+
+  setColorThreshold: (threshold) =>
     set((state) => {
-      const colorThreshold = clampThreshold(threshold)
-      return colorThreshold === state.colorThreshold && resolution === state.resolution
-        ? state
-        : markSettingsStale(state, { colorThreshold, resolution })
+      const colorThreshold = Math.round(clampThreshold(threshold) * 100) / 100
+      if (colorThreshold === state.colorThreshold) return state
+      const frames = state.frames.map((frame) =>
+        timelineDiffScoreAtThreshold(frame, colorThreshold),
+      )
+      const preview = { ...state.preview }
+      for (const partition of Object.keys(preview).map(Number)) {
+        const range = preview[partition]
+        preview[partition] = {
+          ...range,
+          frames: range.frames.map((frame) => timelineDiffScoreAtThreshold(frame, colorThreshold)),
+        }
+      }
+      return {
+        colorThreshold,
+        frames,
+        preview,
+        segments: buildTimelineDiffSegments(frames, state.areaThreshold),
+      }
     }),
 
   setAreaThreshold: (threshold) =>
@@ -184,6 +216,10 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       progress: 0,
       completedFrames: 0,
       totalFrames: 0,
+      startedAt: performance.now(),
+      elapsedSeconds: null,
+      previewPriorityUntil: 0,
+      workerTime: undefined,
       jobId,
       sourceFingerprint,
       frames: [],
@@ -193,24 +229,35 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
     })
   },
 
-  resumeAnalysis: (jobId) => set({ status: 'analyzing', jobId, canResume: false, message: null }),
+  resumeAnalysis: (jobId) =>
+    set({
+      status: 'analyzing',
+      jobId,
+      canResume: false,
+      message: null,
+      startedAt: performance.now(),
+      elapsedSeconds: null,
+      previewPriorityUntil: 0,
+      workerTime: undefined,
+    }),
 
-  appendFrames: (jobId, batch, completedFrames, totalFrames) =>
+  appendFrames: (jobId, batch, completedFrames, totalFrames, workerTime) =>
     set((state) => {
       if (state.jobId !== jobId) return state
-      const frames = state.frames.concat(batch)
+      const scored = batch.map((frame) => timelineDiffScoreAtThreshold(frame, state.colorThreshold))
+      const frames = state.frames.concat(scored)
       return {
         frames,
         segments: appendTimelineDiffSegments(
           state.segments,
           state.frames,
-          batch,
+          scored,
           state.areaThreshold,
         ),
         completedFrames,
         totalFrames,
-        progress:
-          totalFrames > 0 ? Math.min(99, Math.floor((completedFrames / totalFrames) * 100)) : 0,
+        workerTime,
+        progress: timelineDiffProgressPercent(completedFrames, totalFrames),
       }
     }),
 
@@ -221,9 +268,12 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       if (!range && !current) return state
       const preview = { ...state.preview }
       if (range) {
+        const frames = range.frames.map((frame) =>
+          timelineDiffScoreAtThreshold(frame, state.colorThreshold),
+        )
         preview[partition] = current
-          ? { startIndex: current.startIndex, frames: current.frames.concat(range.frames) }
-          : range
+          ? { startIndex: current.startIndex, frames: current.frames.concat(frames) }
+          : { ...range, frames }
       } else {
         delete preview[partition]
       }
@@ -257,6 +307,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         preview: {},
         savedTail: status === 'partial' && resumable ? savedTail : undefined,
         progress: status === 'complete' ? 100 : state.progress,
+        elapsedSeconds: status === 'complete' ? (performance.now() - state.startedAt) / 1000 : null,
       }
     }),
 
@@ -288,13 +339,19 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
     if (!result) return false
     savedResults.delete(fingerprint)
     if (get().sourceFingerprint !== fingerprint) saveResult(get())
-    set((state) => ({
-      ...result,
-      sourceFingerprint: fingerprint,
-      segments: buildTimelineDiffSegments(result.frames, state.areaThreshold),
-      jobId: null,
-      preview: {},
-    }))
+    set((state) => {
+      const frames = result.frames.map((frame) =>
+        timelineDiffScoreAtThreshold(frame, state.colorThreshold),
+      )
+      return {
+        ...result,
+        frames,
+        sourceFingerprint: fingerprint,
+        segments: buildTimelineDiffSegments(frames, state.areaThreshold),
+        jobId: null,
+        preview: {},
+      }
+    })
     return true
   },
 }))

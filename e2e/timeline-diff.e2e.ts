@@ -14,21 +14,15 @@ async function uploadToTrack(
 }
 
 async function waitForAnalysisProgress(page: import('@playwright/test').Page) {
-  const status = page.getByText(/^Analyzing \d+% confirmed$/).first()
-  await expect
-    .poll(
-      async () => {
-        const text = await status.textContent()
-        const match = /Analyzing (\d+)%/.exec(text ?? '')
-        return match ? Number(match[1]) : -1
-      },
-      { timeout: 30_000, intervals: [100, 250, 500] },
-    )
-    .toBeGreaterThanOrEqual(5)
-  const text = await status.textContent()
-  const progress = Number(/Analyzing (\d+)%/.exec(text ?? '')?.[1] ?? -1)
-  expect(progress).toBeLessThan(100)
-  return progress
+  // 完了直前の短い進捗表示も、ブラウザーの描画フレームごとに確認する。
+  await page.waitForFunction(
+    () => {
+      const status = document.querySelector('[aria-label="Analysis actions"]')?.textContent ?? ''
+      return status.includes('Analyzing') && /Scanned (?:[5-9]|[1-9]\d)%/.test(status)
+    },
+    undefined,
+    { timeout: 30_000 },
+  )
 }
 
 async function sampleFrameDifferenceRates(
@@ -294,7 +288,9 @@ test('calibrates compression-only differences on the default thresholds', async 
   await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
 })
 
-test('recomputes compression-only highlights when the area threshold changes', async ({ page }) => {
+test('applies area and pixel thresholds immediately and agrees with a fresh analysis', async ({
+  page,
+}) => {
   await page.addInitScript(() => {
     const counters = { analysisRequests: 0 }
     Object.defineProperty(window, '__timelineAnalysisCounters', { value: counters })
@@ -353,6 +349,67 @@ test('recomputes compression-only highlights when the area threshold changes', a
           .__timelineAnalysisCounters!.analysisRequests,
     ),
   ).toBe(requestsBefore)
+
+  await areaThreshold.focus()
+  for (let step = 0; step < 6; step++) await areaThreshold.press('ArrowLeft')
+  await expect(nextInterval).toBeEnabled()
+  const getScores = () =>
+    page.evaluate(async () => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      const { frames, segments, startedAt } = useTimelineDiffStore.getState()
+      return { rates: frames.map((frame) => frame.differenceRate), segments, startedAt }
+    })
+  const original = await getScores()
+  const pixel = page.getByRole('slider', { name: 'Pixel difference threshold' })
+  await pixel.focus()
+  for (let step = 0; step < 20; step++) await pixel.press('ArrowRight')
+  await expect(pixel).toHaveValue('0.3')
+  await expect(nextInterval).toBeDisabled()
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible()
+
+  const updated = await getScores()
+  expect(updated.rates).toHaveLength(original.rates.length)
+  expect(updated.rates.some((rate, index) => (rate ?? 0) < (original.rates[index] ?? 0))).toBe(true)
+  expect(updated.startedAt).toBe(original.startedAt)
+  expect(updated.segments).toEqual([])
+  expect(
+    await page.evaluate(() => Reflect.get(window, '__timelineAnalysisCounters').analysisRequests),
+  ).toBe(requestsBefore)
+
+  await page.getByRole('button', { name: 'Analyze', exact: true }).click()
+  await expect.poll(async () => (await getScores()).startedAt).toBeGreaterThan(updated.startedAt)
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible()
+  const fresh = await getScores()
+  expect(fresh.rates).toEqual(updated.rates)
+  expect(fresh.segments).toEqual(updated.segments)
+
+  const comparisons = await page.evaluate(async () => {
+    const [
+      { calculatePixelDifferenceRate, timelineDiffHistogramRate },
+      { calculateTimelineDiffHistogram },
+    ] = await Promise.all([
+      import('/src/lib/media/timelineDiff.ts'),
+      import('/src/lib/media/timelineDiffHistogram.ts'),
+    ])
+    const videos = ['a', 'b'].map((side) =>
+      document.querySelector<HTMLVideoElement>(`video[data-track="${side}"]`)!,
+    )
+    const { videoWidth: width, videoHeight: height } = videos[0]
+    const context = new OffscreenCanvas(width, height).getContext('2d')!
+    const [a, b] = videos.map((video) => {
+      context.drawImage(video, 0, 0, width, height)
+      return context.getImageData(0, 0, width, height).data
+    })
+    const histogram = calculateTimelineDiffHistogram(a, b, true)
+    return Array.from({ length: 101 }, (_, step) => ({
+      expected: calculatePixelDifferenceRate(a, b, width, height, step / 100, true),
+      actual: timelineDiffHistogramRate(histogram, step / 100),
+    }))
+  })
+  expect(comparisons[0].expected).toBeGreaterThan(0)
+  expect(comparisons.map(({ actual }) => actual)).toEqual(
+    comparisons.map(({ expected }) => expected),
+  )
 })
 
 test('cancels a high-resolution analysis and keeps partial results', async ({ page }) => {
@@ -372,6 +429,7 @@ test('cancels a high-resolution analysis and keeps partial results', async ({ pa
   await expect(page.getByText('Partial results', { exact: true }).first()).toBeVisible({
     timeout: 60_000,
   })
+  await expect(page.getByText(/^Scanned [1-9]\d?%$/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Analyze', exact: true })).toBeEnabled()
 
   const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
@@ -675,6 +733,66 @@ test('measures both resolutions on long high-resolution video and preserves lane
     .toBeGreaterThan(0)
 })
 
+test('repaints a completed lane when restoring the other resolution at a new pixel threshold', async ({
+  page,
+}) => {
+  await page.route('**/restore-lane.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }),
+  )
+  await page.goto('/restore-lane.html')
+  await page.evaluate(async () => {
+    const { mountTimelineDiffProgressFixture, useTimelineDiffStore } =
+      await import('/e2e/timelineDiffProgressFixture.tsx')
+    mountTimelineDiffProgressFixture()
+    const store = useTimelineDiffStore.getState()
+    const finish = (fingerprint: string, changed: boolean) => {
+      const counts = new Uint32Array(102)
+      if (changed) counts[50] = 1
+      store.beginAnalysis(fingerprint, fingerprint)
+      store.appendFrames(
+        fingerprint,
+        [
+          {
+            startTime: 0,
+            endTime: 10,
+            sampleTime: 5,
+            status: 'compared',
+            differenceRate: changed ? 1 : 0,
+            histogram: { counts, pixelCount: 1 },
+          },
+        ],
+        1,
+        1,
+      )
+      store.finishAnalysis(fingerprint, 'complete')
+    }
+    finish('standard', false)
+    store.setResolution('detailed')
+    finish('full', true)
+    store.setColorThreshold(0.3)
+  })
+
+  const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
+  const showsHighlight = () =>
+    lane.evaluate((canvas: HTMLCanvasElement) => {
+      const [red, green] = canvas.getContext('2d')!.getImageData(canvas.width / 2, 5, 1, 1).data
+      return red > green * 1.5
+    })
+  const next = page.getByRole('button', { name: 'Next highlighted interval' })
+  await expect(next).toBeEnabled()
+  await expect.poll(showsHighlight).toBe(true)
+
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/e2e/timelineDiffProgressFixture.tsx')
+    const store = useTimelineDiffStore.getState()
+    store.setResolution('standard')
+    store.restoreResult('standard')
+  })
+  await expect(page.getByText('Complete', { exact: true })).toBeVisible()
+  await expect(next).toBeDisabled()
+  await expect.poll(showsHighlight).toBe(false)
+})
+
 test('resumes an unchanged prefix, keeps a highlight spanning the cut and invalidates edited inputs', async ({
   page,
 }) => {
@@ -739,19 +857,8 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
   await seed()
   await expect(resume).toBeVisible()
   const pixel = page.getByRole('slider', { name: 'Pixel difference threshold' })
-  const apply = page.getByRole('button', { name: 'Apply & Analyze' })
   await pixel.press('ArrowRight')
-  await expect(resume).toBeVisible()
-  await expect(apply).toBeVisible()
-  await pixel.press('ArrowLeft')
-  await expect(resume).toBeVisible()
-  await expect(apply).toHaveCount(0)
-  await pixel.press('ArrowRight')
-  await apply.click()
-  await expect(resume).toHaveCount(0)
-  await expect(complete).toBeVisible()
-  await pixel.press('ArrowLeft')
-  await page.getByRole('button', { name: 'Apply & Restore' }).click()
+  await expect(pixel).toHaveValue('0.11')
   await expect(resume).toBeVisible()
   await resume.click()
   await expect(complete).toBeVisible()
@@ -854,8 +961,7 @@ test('編集と解像度を戻すと解析を実行せず結果を復元する',
 
   await page.evaluate(async () => {
     const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
-    const { colorThreshold, applySettings } = useTimelineDiffStore.getState()
-    applySettings(colorThreshold, 'detailed')
+    useTimelineDiffStore.getState().setResolution('detailed')
   })
   await expect(page.getByText('Outdated', { exact: true }).first()).toBeVisible()
 

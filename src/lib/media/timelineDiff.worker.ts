@@ -4,9 +4,10 @@ import type { TimelineClip } from '../../types'
 import { ensureProResDecoder } from './prores'
 import { calculateMediaTime, findActiveClip } from './timeline'
 import {
-  calculatePixelDifferenceRate,
   collectTimelineDiffEventTimes,
   findFrameAtMediaTime,
+  timelineDiffHistogramRate,
+  timelineDiffScoreAtThreshold,
   type FrameTiming,
   type TimelineDiffFrameScore,
 } from './timelineDiff'
@@ -15,6 +16,7 @@ import {
   hasDistinctTimestamps,
   type FrameRequest,
 } from './timelineDiffFrameReader'
+import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
 import {
   planTimelineDiff,
   matchesResumePoint,
@@ -57,6 +59,7 @@ interface PairWorkspace {
 // 描画面と取得配列は、640×360の8組分までに抑える。
 const MAX_BATCH_PIXELS_PER_SOURCE = 640 * 360 * 8
 const MAX_BATCH_HEIGHT = 8192
+const GPU_READBACK_BATCH_SIZE = 8
 
 interface PendingPair {
   index: number
@@ -247,6 +250,23 @@ function getComparisonSize(
   return {
     width: Math.max(1, Math.round(sourceWidth * scale)),
     height: Math.max(1, Math.round(sourceHeight * scale)),
+  }
+}
+
+function supportsAcceleratedDrawing(): boolean {
+  try {
+    // 大きな性能低下を検出したブラウザーでは WebGL コンテキストが作られない。
+    // 2D 描画や動画デコーダーの実装を直接示す値ではない。
+    const gl = new OffscreenCanvas(1, 1).getContext('webgl2', {
+      failIfMajorPerformanceCaveat: true,
+    })
+    const release = gl?.getExtension('WEBGL_lose_context')
+    if (!release || !gl) return false
+    const available = !gl.isContextLost()
+    release.loseContext()
+    return available
+  } catch {
+    return false
   }
 }
 
@@ -512,10 +532,7 @@ function validateSavedTail(
       frame.status === 'compared' &&
       frame.clipAId === request.clipsA[0]?.id &&
       frame.clipBId === request.clipsB[0]?.id &&
-      frame.differenceRate !== null &&
-      Number.isFinite(frame.differenceRate) &&
-      frame.differenceRate >= 0 &&
-      frame.differenceRate <= 1
+      frame.histogram !== undefined
     )
   })
     ? range
@@ -561,6 +578,7 @@ async function analyze(
   let eventTimes: number[] = []
   let batch: TimelineDiffFrameScore[] = []
   let lastProgressAt = Date.now()
+  let workerTime: number | undefined
   let outcome: Extract<TimelineDiffWorkerResponse, { type: 'finished' }>
 
   const flushProgress = () => {
@@ -571,6 +589,7 @@ async function analyze(
       completedFrames,
       totalFrames,
       frames: batch,
+      workerTime,
     })
     batch = []
     lastProgressAt = Date.now()
@@ -586,28 +605,24 @@ async function analyze(
     opaque: boolean,
   ) {
     const start = profile ? performance.now() : 0
-    const rate = calculatePixelDifferenceRate(
-      a,
-      b,
-      pair.width,
-      pair.height,
-      request.colorThreshold,
-      opaque,
-    )
+    const histogram = calculateTimelineDiffHistogram(a, b, opaque)
     if (profile) profile.compareMs += performance.now() - start
-    return makeScore(
+    const score = makeScore(
       eventTimes[index],
       eventTimes[index + 1],
       pair.clipA,
       pair.clipB,
       'compared',
       undefined,
-      rate,
+      timelineDiffHistogramRate(histogram, request.colorThreshold),
     )
+    score.histogram = histogram
+    return score
   }
 
   function appendScore(index: number, score: TimelineDiffFrameScore) {
     batch.push(score)
+    workerTime = score.endTime
     completedFrames = index + 1
   }
 
@@ -682,6 +697,16 @@ async function analyze(
     if (request.clipsA.length === 0 || request.clipsB.length === 0) {
       throw new UnsupportedMediaError('Add video clips to both A and B tracks before analysis')
     }
+    // 後半 Worker へも同じ組数を渡し、判定のためのコンテキストを増やさない。
+    request.readbackBatchSize ??=
+      !request.readback &&
+      request.resolution === 'standard' &&
+      request.sources.every((source) => source.type === 'video' && !source.hasAlpha) &&
+      request.clipsA.every((clip) => !clip.reverse) &&
+      request.clipsB.every((clip) => !clip.reverse) &&
+      supportsAcceleratedDrawing()
+        ? GPU_READBACK_BATCH_SIZE
+        : 1
 
     const metadataStart = profile ? performance.now() : 0
     const scanList = [...mediaIds]
@@ -769,9 +794,12 @@ async function analyze(
         await disposeWorkspace()
         assertNotCancelled(jobId)
         flushProgress()
+        workerTime = undefined
         reusedFrames = savedTail.frames.length
         completedFrames = index + reusedFrames
-        batch = savedTail.frames
+        batch = savedTail.frames.map((frame) =>
+          timelineDiffScoreAtThreshold(frame, request.colorThreshold),
+        )
         savedTail = undefined
         flushProgress()
         index = completedFrames - 1
@@ -780,6 +808,7 @@ async function analyze(
       if (tails.length && index === split) {
         await disposeWorkspace()
         flushProgress()
+        workerTime = undefined
         for (const [part, tail] of tails.entries()) {
           const limit = (part === 0 ? secondSplit : undefined) ?? totalFrames
           while (index < limit) {

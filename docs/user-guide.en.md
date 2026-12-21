@@ -103,18 +103,23 @@ has one unedited H.264 video with matching frame times and a duration of at leas
 Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
 proceeds sequentially. The lower band of the difference lane shows provisional highlights as
 the later section is processed. You can click them or use the previous/next controls to inspect them.
-Progress shows the confirmed portion from the start. Provisional marks may disappear when a job is
-cancelled or falls back to sequential analysis.
+`Scanned` shows confirmed and provisional coverage together. Hover over it to see the confirmed
+portion from the start. Hatching marks unscanned areas, and thin vertical lines mark worker
+positions. The `found` count includes provisional highlights and lists their count separately.
+An estimated time remaining appears when scanning reaches a steady pace. The estimate is hidden
+while ProRes preview takes priority. The scanned percentage can decrease if provisional results
+disappear when a job is cancelled or falls back to sequential analysis. On completion, the display
+shows elapsed time and the highlight count.
 
 `Cancel` keeps the continuous results from the start. With one unedited H.264 video per track
 and matching frame times at standard resolution, `Resume` appears when those results can be reused.
 Choose `Resume` to continue at the first unprocessed interval or `Analyze` to start over.
 Resume also reuses verified results from the later section when they still match. You can change
-the area threshold before resuming. Reloading the page clears the results.
+either threshold before resuming. Reloading the page clears the results.
 
-Changes to Pixel or Resolution can be staged while analysis results exist. Choose **Apply & Analyze**
-to analyze with new settings, **Apply & Restore** to reuse a retained result, or **Discard** to keep
-the applied settings.
+Resolution changes can be staged while analysis results exist. Choose **Apply & Analyze** to
+analyze at the selected resolution, **Apply & Restore** to reuse a retained result, or **Discard**
+to keep the applied resolution.
 When zoomed out, clicking a red mark seeks to a changed frame represented by that mark.
 
 | Setting                       | Meaning                                                                      |
@@ -128,10 +133,11 @@ Transparent pixels are compared by visible color and opacity; hidden RGB differe
 transparent pixels do not count. Missing frames, A/B gaps, unsupported media, and decode errors are
 separate from “no difference.” The lane also distinguishes analyzed and not-yet-analyzed intervals.
 
-The open page retains up to five completed or resumable results. Restore the original media, clip
-placement, and Pixel and Resolution settings to see the matching result again. Reloading the page or
-reselecting media requires a new analysis. Changing only the area threshold updates highlights from
-retained frame scores without decoding again.
+The open page retains up to five completed or resumable results, keyed by media, clip placement, and
+resolution. Restore those conditions to see the matching result again. Reloading the page or
+reselecting media requires a new analysis. Changes to either threshold update the highlights
+immediately during and after analysis, without decoding again. The pixel threshold ranges from 0.00
+to 1.00 in steps of 0.01. Values between steps round to the nearest step.
 
 ### Current-frame regions
 

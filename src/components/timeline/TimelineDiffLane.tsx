@@ -73,18 +73,26 @@ function statusLabel(status: string): string {
 
 export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLaneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const lastDrawRef = useRef({ key: '', frameCount: 0, hasPreview: false })
+  const lastDrawRef = useRef({
+    key: '',
+    sourceFingerprint: null as string | null,
+    frameCount: 0,
+    hasPreview: false,
+  })
   const pixelKindsRef = useRef(new Uint8Array(0))
   const releasedPointer = useRef<ReturnType<typeof pointerPosition> | null>(null)
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
   const [pointer, setPointer] = useState<{ x: number; width: number; pixels: number } | null>(null)
+  const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
+  const sourceFingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const status = useTimelineDiffStore((state) => state.status)
   const frames = useTimelineDiffStore((state) => state.frames)
   const segments = useTimelineDiffStore((state) => state.segments)
   const preview = useTimelineDiffStore((state) => state.preview)
   const completed = useTimelineDiffStore((state) => state.completedFrames)
+  const workerTime = useTimelineDiffStore((state) => state.workerTime)
   const provisional = useMemo(
     () => unconfirmedTimelineDiffFrames(preview, completed),
     [preview, completed],
@@ -156,10 +164,19 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       const height = 34
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const pixelWidth = Math.max(1, Math.min(32768, Math.ceil(width * dpr)))
-      const key = [width, dpr, duration, pixelsPerSecond, areaThreshold, status].join(':')
+      const key = [
+        width,
+        dpr,
+        duration,
+        pixelsPerSecond,
+        colorThreshold,
+        areaThreshold,
+        status,
+      ].join(':')
       const previous = lastDrawRef.current
       const needsFullDraw =
         previous.key !== key ||
+        previous.sourceFingerprint !== sourceFingerprint ||
         frames.length < previous.frameCount ||
         previous.hasPreview ||
         provisional.length > 0
@@ -174,7 +191,19 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       context.setTransform(1, 0, 0, dpr, 0, 0)
 
       if (needsFullDraw) {
+        const tile = document.createElement('canvas')
+        tile.width = tile.height = 8
+        const hatch = tile.getContext('2d')
         context.fillStyle = RASTER_COLORS[0]
+        if (hatch) {
+          hatch.fillStyle = RASTER_COLORS[0]
+          hatch.fillRect(0, 0, 8, 8)
+          hatch.fillStyle = '#2a3540'
+          for (let y = 0; y < 8; y++) {
+            hatch.fillRect(7 - y, y, 1, 1)
+          }
+          context.fillStyle = context.createPattern(tile, 'repeat') ?? RASTER_COLORS[0]
+        }
         context.fillRect(0, 0, pixelWidth, height)
       }
 
@@ -185,7 +214,15 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       ) {
         if (!context) return
         const { top, kinds } = options
-        context.globalAlpha = 0.95
+        // 同じ列に丸められた確定済み区間の上側は上書きしない。
+        const confirmedEnd =
+          mapTimelineDiffIntervalToRaster(
+            0,
+            frames.at(-1)?.endTime ?? 0,
+            pixelsPerSecond,
+            width,
+            pixelWidth,
+          )?.endPixel ?? 0
         for (let index = from; index < scores.length; index++) {
           const frame = scores[index]
           const range = mapTimelineDiffIntervalToRaster(
@@ -211,13 +248,17 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
           for (let pixel = range.startPixel + 1; pixel <= range.endPixel; pixel++) {
             const nextValue = pixel < range.endPixel ? kinds[pixel] : -1
             if (nextValue === runValue) continue
+            const unconfirmedStart = Math.max(runStart, confirmedEnd)
+            if (top > 0 && pixel > unconfirmedStart) {
+              context.fillStyle = RASTER_COLORS[0]
+              context.fillRect(unconfirmedStart, 0, pixel - unconfirmedStart, top)
+            }
             context.fillStyle = RASTER_COLORS[runValue] ?? RASTER_COLORS[0]
             context.fillRect(runStart, top, pixel - runStart, options.height)
             runStart = pixel
             runValue = nextValue
           }
         }
-        context.globalAlpha = 1
       }
 
       paintRange(frames, needsFullDraw ? 0 : previous.frameCount, {
@@ -241,14 +282,28 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         context.fillText(emptyMessage, pixelWidth / 2, 21)
       }
 
-      lastDrawRef.current = { key, frameCount: frames.length, hasPreview: provisional.length > 0 }
+      lastDrawRef.current = {
+        key,
+        sourceFingerprint,
+        frameCount: frames.length,
+        hasPreview: provisional.length > 0,
+      }
     }
 
     draw()
     const observer = new ResizeObserver(draw)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [areaThreshold, duration, frames, pixelsPerSecond, provisional, status])
+  }, [
+    areaThreshold,
+    colorThreshold,
+    duration,
+    frames,
+    pixelsPerSecond,
+    provisional,
+    sourceFingerprint,
+    status,
+  ])
 
   return (
     <div
@@ -281,6 +336,22 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         aria-label="Read-only A/B difference lane. Click to seek the shared timeline."
         title={hoverTitle}
       />
+      {status === 'analyzing' &&
+        [
+          ['main', workerTime] as const,
+          ...Object.entries(preview).map(
+            ([partition, range]) => [partition, range.frames.at(-1)?.endTime] as const,
+          ),
+        ].map(([partition, time]) =>
+          time === undefined ? null : (
+            <div
+              key={partition}
+              className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-full bg-sky-300"
+              style={{ left: time * pixelsPerSecond }}
+              aria-hidden="true"
+            />
+          ),
+        )}
       <div
         className="absolute top-0 bottom-0 z-10 w-px bg-white pointer-events-none"
         style={{ left: currentTime * pixelsPerSecond }}

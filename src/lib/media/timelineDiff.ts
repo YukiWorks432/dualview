@@ -9,15 +9,41 @@ export interface FrameTiming {
 
 export type TimelineDiffFrameStatus = 'compared' | 'missing' | 'unsupported' | 'error'
 
+export interface TimelineDiffHistogram {
+  counts: Uint32Array
+  pixelCount: number
+}
+
 export interface TimelineDiffFrameScore {
   startTime: number
   endTime: number
   sampleTime: number
   differenceRate: number | null
+  histogram?: TimelineDiffHistogram
   status: TimelineDiffFrameStatus
   reason?: string
   clipAId?: string
   clipBId?: string
+}
+
+export function timelineDiffHistogramRate(
+  { counts, pixelCount }: TimelineDiffHistogram,
+  threshold: number,
+): number {
+  let different = 0
+  for (let bucket = Math.round(threshold * 100) + 1; bucket < counts.length; bucket++) {
+    different += counts[bucket]
+  }
+  return different / pixelCount
+}
+
+export function timelineDiffScoreAtThreshold(
+  frame: TimelineDiffFrameScore,
+  threshold: number,
+): TimelineDiffFrameScore {
+  if (!frame.histogram) return frame
+  const differenceRate = timelineDiffHistogramRate(frame.histogram, threshold)
+  return frame.differenceRate === differenceRate ? frame : { ...frame, differenceRate }
 }
 
 export interface TimelineDiffSegment {

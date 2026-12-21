@@ -67,7 +67,16 @@ if (savedTailSpec) {
   ) {
     throw new Error('TIMELINE_DIFF_SAVED_TAIL requires start:length in the reference result')
   }
-  savedTail = { startIndex, frames: reference.slice(startIndex, startIndex + length) }
+  savedTail = {
+    startIndex,
+    frames: reference.slice(startIndex, startIndex + length).map((frame) => {
+      if (!frame.histogram) return frame
+      return {
+        ...frame,
+        histogram: { ...frame.histogram, counts: Uint32Array.from(frame.histogram.counts) },
+      }
+    }),
+  }
 }
 const profile = process.env.TIMELINE_DIFF_PROFILE === '1'
 const memoryEnabled = process.env.TIMELINE_DIFF_MEMORY === '1'
@@ -297,10 +306,12 @@ try {
   )
   const { frames: measured, ...counts } = result
   const frames = [...(reference?.slice(0, prefixCount) ?? []), ...measured]
-  const json = JSON.stringify(frames)
+  const encodeScores = (scores) =>
+    JSON.stringify(scores, (key, value) => (key === 'histogram' ? undefined : value))
+  const json = encodeScores(frames)
   const verification = [
     ...(known ? validateKnownComparison(frames) : []),
-    ...(reference && JSON.stringify(reference) !== json
+    ...(reference && encodeScores(reference) !== json
       ? ['Result differs from supplied baseline']
       : []),
     ...(diagnosticThreeWay && (counts.secondSplitIndex === undefined || counts.fallback)
@@ -325,7 +336,13 @@ try {
   const samples = await memory?.stop()
   const readings = samples?.map((s) => s.rssBytes).filter(Number.isFinite)
   if (process.env.TIMELINE_DIFF_FRAMES)
-    await writeFile(process.env.TIMELINE_DIFF_FRAMES, json, { flag: 'wx' })
+    await writeFile(
+      process.env.TIMELINE_DIFF_FRAMES,
+      JSON.stringify(frames, (_, value) =>
+        value instanceof Uint32Array ? Array.from(value) : value,
+      ),
+      { flag: 'wx' },
+    )
   const statuses = {}
   for (const { status } of frames) statuses[status] = (statuses[status] ?? 0) + 1
   console.log(
