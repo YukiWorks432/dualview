@@ -261,6 +261,7 @@ export function startTimelineDiffTail(
   let closed = false
   let received = request.startIndex
   let wake: (() => void) | undefined
+  let deadline: number | undefined
   let failure: string | undefined
   let profile: TimelineDiffProfile[] | undefined
 
@@ -307,6 +308,7 @@ export function startTimelineDiffTail(
     }
     onFrames(data.range)
     received += frames.length
+    if (deadline !== undefined) deadline = performance.now() + 5000
     wake?.()
   }
   worker.onerror = (event) => {
@@ -330,9 +332,15 @@ export function startTimelineDiffTail(
       wake?.()
     },
     async wait(shouldWait = () => true) {
+      deadline ??= performance.now() + 5000
       while (!closed && shouldWait()) {
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) {
+          fail('timeout')
+          break
+        }
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => fail('timeout'), 5000)
+          const timer = setTimeout(() => fail('timeout'), remaining)
           wake = () => {
             clearTimeout(timer)
             wake = undefined

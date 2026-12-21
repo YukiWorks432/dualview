@@ -27,6 +27,7 @@ test('compares the frames across an AVC split exactly once, including after work
     'serial',
     'parallel',
     'failure',
+    'priority-timeout',
     'batch-context-restored',
     'batch-read-failure',
     'staggered',
@@ -189,7 +190,7 @@ test('compares the frames across an AVC split exactly once, including after work
             const failed = ${mode === 'failure'} || (++workers === 2 && ${mode === 'third-failure'})
             const broken = new Blob(['throw new Error("worker unavailable")'], { type: 'text/javascript' })
             const idle = new Blob(['self.onmessage = () => {}'], { type: 'text/javascript' })
-            super(failed ? URL.createObjectURL(broken) : ${mode === 'batch-read-failure'} ? URL.createObjectURL(idle) : url, options)
+            super(failed ? URL.createObjectURL(broken) : ${mode === 'batch-read-failure' || mode === 'priority-timeout'} ? URL.createObjectURL(idle) : url, options)
           }
           terminate() {
             tailStopped = true
@@ -207,6 +208,14 @@ test('compares the frames across an AVC split exactly once, including after work
         let firstTail: TimelineDiffRange | undefined
         let completedBeforeTail: number | undefined
         let finished: Extract<TimelineDiffWorkerResponse, { type: 'finished' }> | undefined
+        const seeking =
+          mode === 'priority-timeout'
+            ? setInterval(
+                () =>
+                  worker.postMessage({ type: 'priority', jobId: 'test', priority: { time: 0 } }),
+                100,
+              )
+            : undefined
         try {
           await new Promise<void>((resolve, reject) => {
             worker.onerror = (event) => reject(new Error(event.message))
@@ -264,6 +273,7 @@ test('compares the frames across an AVC split exactly once, including after work
             captured: captured ? { totalFrames: duration * 10, ranges: captured } : undefined,
           }
         } finally {
+          clearInterval(seeking)
           worker.terminate()
           URL.revokeObjectURL(url)
         }
@@ -333,6 +343,8 @@ test('compares the frames across an AVC split exactly once, including after work
     }
     if (mode === 'failure')
       expect(result.finished?.fallback).toEqual({ reason: 'worker-error', index: 50 })
+    if (mode === 'priority-timeout')
+      expect(result.finished?.fallback).toEqual({ reason: 'timeout', index: 50 })
     if (mode === 'batch-context-restored' || mode === 'batch-read-failure') {
       expect(result.finished?.fallback).toEqual({ reason: 'parent-error', index: 1 })
     }
