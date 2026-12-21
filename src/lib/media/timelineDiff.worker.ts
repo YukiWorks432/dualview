@@ -33,6 +33,7 @@ import { createUhdScaler } from './timelineDiffScale'
 type WorkerRequest =
   | { type: 'analyze'; jobId: string; input: TimelineDiffRequest; resume?: ResumePoint }
   | TailRequest
+  | { type: 'previewActivity'; jobId: string; playing: boolean }
   | { type: 'cancel'; jobId: string }
 
 interface OpenVideoInput {
@@ -65,9 +66,18 @@ class UnsupportedMediaError extends Error {}
 class CancelledAnalysisError extends Error {}
 
 const jobs = new Map<string, AbortController>()
+// 解析ごとに専用 Worker を使う。シーク直後は次のコマ送りにも余裕を残す。
+let playing = false
+let previewUntil = 0
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   const message = event.data
+  if (message.type === 'previewActivity') {
+    if (!jobs.has(message.jobId)) return
+    playing = message.playing
+    previewUntil = performance.now() + 350
+    return
+  }
   if (message.type === 'cancel') {
     jobs.get(message.jobId)?.abort()
     return
@@ -146,10 +156,9 @@ async function readSourceMetadata(
     const packetSink = new EncodedPacketSink(track)
     const packets: FrameTiming[] = []
     let hasDeltaFrames = false
+    const codec = await track.getCodec()
     const avcKeyTimes =
-      collectKeys && !source.hasAlpha && (await track.getCodec()) === 'avc'
-        ? new Set<number>()
-        : undefined
+      collectKeys && !source.hasAlpha && codec === 'avc' ? new Set<number>() : undefined
 
     for await (const packet of packetSink.packets(undefined, undefined, { metadataOnly: true })) {
       assertNotCancelled(jobId)
@@ -165,7 +174,7 @@ async function readSourceMetadata(
       displayWidth,
       displayHeight,
       orderedRead:
-        hasDeltaFrames &&
+        (hasDeltaFrames || codec === 'prores') &&
         codedWidth * codedHeight <= MAX_ORDERED_DECODE_PIXELS &&
         hasDistinctTimestamps(packets),
     }
@@ -450,7 +459,7 @@ function validateSavedTail(
 }
 
 async function analyze(
-  message: Exclude<WorkerRequest, { type: 'cancel' }>,
+  message: Extract<WorkerRequest, { type: 'analyze' | 'tail' }>,
   signal: AbortSignal,
 ): Promise<void> {
   const { jobId, input: request } = message
@@ -588,6 +597,15 @@ async function analyze(
       }
     }
     for (let index = firstIndex; index < endIndex; index++) {
+      // 再生中も解析を進める。停止・シーク時は先読みを解放し、連続操作が終わるのを待つ。
+      if (playing) await new Promise<void>((resolve) => setTimeout(resolve, 80))
+      if (!playing && performance.now() < previewUntil) {
+        await disposeWorkspace()
+        while (!playing && performance.now() < previewUntil) {
+          assertNotCancelled(jobId)
+          await new Promise<void>((resolve) => setTimeout(resolve, 80))
+        }
+      }
       assertNotCancelled(jobId)
       if (savedTail?.startIndex === index) {
         await disposeWorkspace()

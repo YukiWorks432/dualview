@@ -12,6 +12,13 @@ const runtime = vi.hoisted(() => ({
     }>
   >(),
   dispose: vi.fn<() => void>(),
+  canvases: vi.fn<
+    (start: number) => AsyncGenerator<{
+      timestamp: number
+      duration: number
+      canvas: { width: number; height: number }
+    }>
+  >(),
 }))
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
@@ -27,6 +34,7 @@ vi.mock('mediabunny', () => ({
   },
   CanvasSink: class {
     getCanvas = runtime.getCanvas
+    canvases = runtime.canvases
   },
 }))
 
@@ -62,7 +70,7 @@ const media = {
   file: new File([], 'test.mov'),
   playbackBackend: 'mediabunny',
 } as MediaFile
-function ProResHarness(targetClip = clip) {
+function ProResHarness(targetClip = clip, targetMedia = media) {
   const context = { clearRect: vi.fn<() => void>(), drawImage: vi.fn<() => void>() }
   const canvas = {
     dataset: {} as Record<string, string>,
@@ -70,13 +78,14 @@ function ProResHarness(targetClip = clip) {
     height: 64,
     getContext: () => context,
   }
-  useProResClipSync({ current: canvas as unknown as HTMLCanvasElement }, media, targetClip)
+  useProResClipSync({ current: canvas as unknown as HTMLCanvasElement }, targetMedia, targetClip)
   return { canvas, context }
 }
 
 beforeEach(() => {
   runtime.cleanups.length = 0
   runtime.getCanvas.mockReset()
+  runtime.canvases.mockReset()
   runtime.dispose.mockClear()
   vi.stubGlobal('window', { dispatchEvent: vi.fn<(event: Event) => void>() })
   timeline.setState(timeline.getInitialState())
@@ -88,6 +97,45 @@ afterEach(() => {
 })
 
 describe('ProRes seek request lifetime', () => {
+  it('keeps the displayed frame within its interval and restarts after a backward seek', async () => {
+    const released: number[] = []
+    runtime.canvases.mockImplementation(async function* (start) {
+      try {
+        for (let i = Math.floor(start * 10); i < 10; i++) {
+          yield { timestamp: i / 10, duration: 0.1, canvas: { width: 64, height: 64 } }
+        }
+      } finally {
+        released.push(start)
+      }
+    })
+    const { canvas } = ProResHarness(clip, { ...media, width: 64, height: 64, frameRate: 10 })
+    await vi.waitFor(() => expect(canvas.dataset.frameMediaTime).toBe('0'))
+    for (const [time, expected] of [
+      [0.09, '0'],
+      [0.1, '0.1'],
+      [0.31, '0.3'],
+      [0.02, '0'],
+    ] as const) {
+      playback.getState().seek(time, { exact: true })
+      await vi.waitFor(() => expect(canvas.dataset.frameRequestedMediaTime).toBe(String(time)))
+      expect(canvas.dataset.frameMediaTime).toBe(expected)
+    }
+    expect(released).toEqual([0])
+    expect(runtime.canvases).toHaveBeenCalledTimes(2)
+  })
+
+  it('recovers the requested image if the sequence skips over it', async () => {
+    runtime.canvases.mockImplementation(async function* () {
+      yield { timestamp: 0.1, duration: 0.1, canvas: { width: 64, height: 64 } }
+    })
+    const fallback = deferredFrame(0)
+    runtime.getCanvas.mockReturnValueOnce(fallback.promise)
+    const { canvas } = ProResHarness(clip, { ...media, width: 64, height: 64, frameRate: 10 })
+    fallback.resolve()
+    await vi.waitFor(() => expect(canvas.dataset.frameMediaTime).toBe('0'))
+    expect(canvas.dataset.frameReady).toBe('true')
+  })
+
   it('presents only the latest frame after rapid paused seeks resolve out of date', async () => {
     const first = deferredFrame(0)
     const last = deferredFrame(3)

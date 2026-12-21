@@ -7,6 +7,7 @@ import type {
 } from '../lib/media/timelineDiffParallel'
 import { useMediaStore } from '../stores/mediaStore'
 import { usePersistenceStore } from '../stores/persistenceStore'
+import { usePlaybackStore } from '../stores/playbackStore'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../stores/timelineDiffStore'
 import { useTimelineStore } from '../stores/timelineStore'
 import type { TimelineClip } from '../types'
@@ -14,11 +15,18 @@ import type { TimelineClip } from '../types'
 interface TimelineDiffSnapshot {
   input: TimelineDiffRequest
   fingerprint: string
+  hasProRes: boolean
 }
 
 interface ActiveJob {
   worker: Worker
   jobId: string
+  hasProRes: boolean
+}
+
+function notifyPreviewActivity(playing: boolean) {
+  if (!activeJob?.hasProRes) return
+  activeJob.worker.postMessage({ type: 'previewActivity', jobId: activeJob.jobId, playing })
 }
 
 let activeJob: ActiveJob | null = null
@@ -84,6 +92,7 @@ function buildSnapshot(settings?: {
 
   return {
     fingerprint,
+    hasProRes: sources.some(({ id }) => mediaById.get(id)?.playbackBackend === 'mediabunny'),
     input: {
       parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
       balanceResume: import.meta.env.VITE_TIMELINE_DIFF_BALANCED_RESUME === '1',
@@ -186,7 +195,7 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     return
   }
 
-  activeJob = { worker, jobId }
+  activeJob = { worker, jobId, hasProRes: snapshot.hasProRes }
   worker.addEventListener('message', (event: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (activeJob?.worker !== worker || event.data.jobId !== jobId) return
 
@@ -230,6 +239,7 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
 
   try {
     worker.postMessage({ type: 'analyze', jobId, input: snapshot.input, resume })
+    if (usePlaybackStore.getState().isPlaying) notifyPreviewActivity(true)
   } catch (error) {
     useTimelineDiffStore
       .getState()
@@ -312,6 +322,11 @@ export function useTimelineDiffLifecycle(): void {
       scheduleAutoAnalysis()
     }
 
+    const unsubscribePlayback = usePlaybackStore.subscribe((state, previous) => {
+      if (state.isPlaying !== previous.isPlaying || state.seekRevision !== previous.seekRevision) {
+        notifyPreviewActivity(state.isPlaying)
+      }
+    })
     const unsubscribeTimeline = useTimelineStore.subscribe((state, previous) => {
       if (state.tracks !== previous.tracks || state.duration !== previous.duration) {
         refreshFingerprint()
@@ -345,6 +360,7 @@ export function useTimelineDiffLifecycle(): void {
       lifecycleActive = false
       if (analysisSettledListener === scheduleAutoAnalysis) analysisSettledListener = null
       unsubscribeTimeline()
+      unsubscribePlayback()
       unsubscribeMedia()
       unsubscribeProject()
       unsubscribeSettings()

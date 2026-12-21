@@ -94,6 +94,10 @@ A dedicated Worker maps encoded frame timestamps through clip trims, playback sp
 playback, then decodes and compares them with Mediabunny. This includes ProRes and does not seek or pause
 the shared preview. Image clips are not supported by this video-frame analysis.
 
+DualView reads ahead when possible during forward ProRes playback, frame stepping and analysis.
+When a comparison includes ProRes, playback and seeking take priority over analysis. Analysis
+automatically returns to its usual pace when you stop interacting with the preview.
+
 At standard resolution, DualView automatically compares two sections in parallel when each track
 has one unedited H.264 video with matching frame times and a duration of at least 10 seconds.
 Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
