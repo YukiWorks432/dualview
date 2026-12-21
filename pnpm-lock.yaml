@@ -168,7 +168,7 @@ overrides:
   vite@>=8.3.0 <=8.3.2: ^8.3.3
   miniflare@5.20260918.0-alpha>sharp: 0.35.5
   miniflare@5.20260918.0-alpha>undici: 7.30.1
-  miniflare@5.20261023.3-beta>ws: 8.23.2
+  miniflare@5.20261216.0>ws: 8.23.2
 
 importers:
 
@@ -2089,8 +2089,8 @@ packages:
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3161,7 +3161,7 @@ snapshots:
       sharp: 0.35.5(@types/node@24.19.2)
       undici: 8.13.1
       workerd: 1.20261216.1
-      ws: 8.23.1
+      ws: 8.23.2
       youch: 4.1.0-beta.10
       zod: 4.6.6
     transitivePeerDependencies:
@@ -3520,7 +3520,7 @@ snapshots:
       - utf-8-validate
       - vitest
 
-  ws@8.23.1: {}
+  ws@8.23.2: {}
 
   youch-core@0.3.3:
     dependencies:
