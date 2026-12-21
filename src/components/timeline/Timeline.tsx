@@ -451,7 +451,7 @@ export function Timeline() {
       onPointerCancel={viewport.stop}
       onLostPointerCapture={viewport.stop}
       className={cn(
-        'h-64 md:h-80 bg-surface border-t border-border flex flex-col select-none outline-none focus-visible:ring-2 focus-visible:ring-primary',
+        '@container/timeline h-64 md:h-80 bg-surface border-t border-border flex flex-col select-none outline-none focus-visible:ring-2 focus-visible:ring-primary',
         viewport.panning
           ? 'cursor-grabbing [&_*]:cursor-grabbing'
           : viewport.hand && 'cursor-grab [&_*]:cursor-grab',

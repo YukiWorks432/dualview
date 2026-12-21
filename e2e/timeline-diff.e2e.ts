@@ -1212,6 +1212,7 @@ test('差分区間へボタンとショートカットで移動できる', async
 
   const previous = page.getByRole('button', { name: 'Previous highlighted interval' })
   const next = page.getByRole('button', { name: 'Next highlighted interval' })
+  const list = page.getByRole('button', { name: 'Difference list' })
   const assertTime = (seconds: number) =>
     expect
       .poll(() =>
@@ -1236,6 +1237,7 @@ test('差分区間へボタンとショートカットで移動できる', async
     await reset()
     await expect(previous).toBeInViewport({ ratio: 1 })
     await expect(next).toBeInViewport({ ratio: 1 })
+    await expect(list).toBeInViewport({ ratio: 1 })
     const row = page.getByRole('group', { name: 'Timeline difference controls' })
     const overlaps = await row.evaluate((element) => {
       const groups = Array.from(element.querySelectorAll('[role="group"]'))
@@ -1278,6 +1280,7 @@ test('差分区間へボタンとショートカットで移動できる', async
     await setAnalysisState(status)
     await expect(previous).toBeInViewport({ ratio: 1 })
     await expect(next).toBeInViewport({ ratio: 1 })
+    await expect(list).toBeInViewport({ ratio: 1 })
     const area = page.getByRole('slider', { name: 'Highlight area threshold' })
     await area.scrollIntoViewIfNeeded()
     await expect(area).toBeInViewport({ ratio: 1 })

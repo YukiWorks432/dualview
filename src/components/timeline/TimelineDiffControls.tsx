@@ -76,9 +76,9 @@ export function TimelineDiffControls() {
       data-marquee-ignore
       role="group"
       aria-label="Timeline difference controls"
-      className="flex shrink-0 flex-col gap-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap min-[640px]:h-9 min-[640px]:flex-row min-[640px]:items-center min-[640px]:gap-2 min-[640px]:py-0"
+      className="flex shrink-0 flex-col gap-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap @min-[640px]/timeline:h-9 @min-[640px]/timeline:flex-row @min-[640px]/timeline:items-center @min-[640px]/timeline:gap-2 @min-[640px]/timeline:py-0"
     >
-      <div className="flex min-w-0 items-center gap-2 min-[640px]:shrink-0">
+      <div className="flex min-w-0 items-center gap-2 @min-[640px]/timeline:shrink-0">
         <div
           role="group"
           aria-label="Analysis actions"
