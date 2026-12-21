@@ -2,7 +2,7 @@ import { ALL_FORMATS, BlobSource, CanvasSink, EncodedPacketSink, Input } from 'm
 
 import type { TimelineClip } from '../../types'
 import { ensureProResDecoder } from './prores'
-import { findActiveClip } from './timeline'
+import { calculateMediaTime, findActiveClip } from './timeline'
 import {
   collectTimelineDiffEventTimes,
   timelineDiffHistogramRate,
@@ -32,10 +32,16 @@ import {
   type TimelineDiffPriority,
 } from './timelineDiffParallel'
 import { createUhdScaler } from './timelineDiffScale'
+import {
+  encodeTimelineDiffThumbnail,
+  sampleTimelineDiffThumbnail,
+} from './timelineDiffThumbnailPixels'
+import type { TimelineDiffThumbnail, TimelineDiffThumbnailRequest } from './timelineDiffThumbnails'
 
 type WorkerRequest =
   | { type: 'analyze'; jobId: string; input: TimelineDiffRequest; resume?: ResumePoint }
   | TailRequest
+  | TimelineDiffThumbnailRequest
   | { type: 'previewActivity'; jobId: string; playing: boolean }
   | { type: 'priority'; jobId: string; priority: TimelineDiffPriority }
   | { type: 'cancel'; jobId: string }
@@ -100,6 +106,10 @@ self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   }
   if (message.type === 'cancel') {
     jobs.get(message.jobId)?.abort()
+    return
+  }
+  if (message.type === 'thumbnails') {
+    void readRequestedThumbnails(message)
     return
   }
   if (message.type === 'priority') {
@@ -266,8 +276,8 @@ async function scanSources(
 }
 
 function getComparisonSize(
-  metadataA: SourceMetadata,
-  metadataB: SourceMetadata,
+  metadataA: Pick<SourceMetadata, 'displayWidth' | 'displayHeight'>,
+  metadataB: Pick<SourceMetadata, 'displayWidth' | 'displayHeight'>,
   resolution: 'standard' | 'detailed',
 ): { width: number; height: number } {
   const sourceWidth = Math.max(metadataA.displayWidth, metadataB.displayWidth)
@@ -557,6 +567,71 @@ async function drawBatchPair(
   }
 }
 
+async function readRequestedThumbnails({ input, sampleTimes }: TimelineDiffThumbnailRequest) {
+  const sources = new Map(input.sources.map((source) => [source.id, source]))
+  for (const sampleTime of sampleTimes) {
+    let thumbnail: TimelineDiffThumbnail | null = null
+    const clipA = findActiveClip(input.clipsA, sampleTime)
+    const clipB = findActiveClip(input.clipsB, sampleTime)
+    const sourceA = clipA && sources.get(clipA.mediaId)
+    const sourceB = clipB && sources.get(clipB.mediaId)
+    const timeA = clipA && calculateMediaTime(sampleTime, clipA)
+    const timeB = clipB && calculateMediaTime(sampleTime, clipB)
+    if (clipA && clipB && sourceA && sourceB && timeA !== null && timeB !== null) {
+      const inputs: Input[] = []
+      try {
+        const a = await openVideoInput(sourceA)
+        inputs.push(a.input)
+        const b = await openVideoInput(sourceB)
+        inputs.push(b.input)
+        const [aw, ah, bw, bh] = await Promise.all([
+          a.track.getDisplayWidth(),
+          a.track.getDisplayHeight(),
+          b.track.getDisplayWidth(),
+          b.track.getDisplayHeight(),
+        ])
+        const size = getComparisonSize(
+          { displayWidth: aw, displayHeight: ah },
+          { displayWidth: bw, displayHeight: bh },
+          input.resolution,
+        )
+        const readPixels = async (video: OpenVideoInput, time: number, alpha: boolean) => {
+          const sink = new CanvasSink(video.track, { ...size, fit: 'contain', alpha, poolSize: 1 })
+          const frame = await sink.getCanvas(time)
+          if (!frame) return
+          const context = frame.canvas.getContext('2d')
+          if (context && 'getImageData' in context) {
+            return context.getImageData(0, 0, size.width, size.height).data
+          }
+        }
+        // 解析済み区間の中点にある提示フレームだけを取得する。
+        const [pixelsA, pixelsB] = await settlePair(
+          readPixels(a, timeA, sourceA.hasAlpha),
+          readPixels(b, timeB, sourceB.hasAlpha),
+        )
+        if (pixelsA && pixelsB) {
+          thumbnail = await encodeTimelineDiffThumbnail(
+            sampleTime,
+            sampleTimelineDiffThumbnail(
+              pixelsA,
+              pixelsB,
+              size,
+              input.colorThreshold,
+              !sourceA.hasAlpha && !sourceB.hasAlpha,
+            ),
+          )
+        }
+      } catch {
+        // 一覧の移動操作は、画像を取得できなくても使える。
+      } finally {
+        for (const opened of inputs) opened.dispose()
+      }
+    }
+    self.postMessage({ sampleTime, thumbnail })
+  }
+  self.close()
+}
+
 async function analyze(
   message: Extract<WorkerRequest, { type: 'analyze' | 'tail' }>,
   signal: AbortSignal,
@@ -598,13 +673,37 @@ async function analyze(
   let batchStart = 0
   let outcome: Extract<TimelineDiffWorkerResponse, { type: 'finished' }>
 
-  const flushProgress = () => {
+  let previousCompared: TimelineDiffFrameScore | undefined
+  let runStart = 0
+  let peakRate = 0
+  const pendingThumbnails = new Map<
+    number,
+    { index: number; pixels: ReturnType<typeof sampleTimelineDiffThumbnail> }
+  >()
+  const shouldFlushProgress = (pendingFrames = 0) =>
+    batch.length + pendingFrames >= 1024 ||
+    pendingThumbnails.size >= 12 ||
+    Date.now() - lastProgressAt >= 500
+
+  const flushProgress = async () => {
     if (batch.length === 0) return
+    const entries: TimelineDiffThumbnail[] = []
+    for (const [key, candidate] of pendingThumbnails) {
+      const frame = batch[candidate.index - batchStart]
+      if (!frame) continue
+      pendingThumbnails.delete(key)
+      const thumbnail = await encodeTimelineDiffThumbnail(frame.sampleTime, candidate.pixels)
+      if (thumbnail) entries.push(thumbnail)
+    }
     post({
       type: 'progress',
       jobId,
       totalFrames,
-      range: { startIndex: batchStart, frames: batch },
+      range: {
+        startIndex: batchStart,
+        frames: batch,
+        ...(entries.length && { thumbnails: { colorThreshold: request.colorThreshold, entries } }),
+      },
     })
     batch = []
     lastProgressAt = Date.now()
@@ -618,11 +717,11 @@ async function analyze(
     a: Uint8ClampedArray,
     b: Uint8ClampedArray,
     opaque: boolean,
-    measure = true,
+    overview = false,
   ) {
-    const start = profile && measure ? performance.now() : 0
+    const start = profile && !overview ? performance.now() : 0
     const histogram = calculateTimelineDiffHistogram(a, b, opaque)
-    if (profile && measure) profile.compareMs += performance.now() - start
+    if (profile && !overview) profile.compareMs += performance.now() - start
     const score = makeScore(
       eventTimes[index],
       eventTimes[index + 1],
@@ -633,14 +732,44 @@ async function analyze(
       timelineDiffHistogramRate(histogram, request.colorThreshold),
     )
     score.histogram = histogram
+    if (overview) return score
+    const threshold = request.thumbnailAreaThreshold
+    if (threshold !== undefined) {
+      const rate = score.differenceRate ?? 0
+      if (rate > 0 && rate >= threshold) {
+        if (
+          !previousCompared ||
+          Math.abs(previousCompared.endTime - score.startTime) > 1e-7 ||
+          previousCompared.clipAId !== score.clipAId ||
+          previousCompared.clipBId !== score.clipBId
+        ) {
+          runStart = index
+          peakRate = 0
+        }
+        if (rate > peakRate) {
+          peakRate = rate
+          try {
+            pendingThumbnails.set(runStart, {
+              index,
+              pixels: sampleTimelineDiffThumbnail(a, b, pair, request.colorThreshold, opaque),
+            })
+          } catch {
+            // 画像用の領域を確保できなくても、解析済みの差分率は返す。
+          }
+        }
+        previousCompared = score
+      } else {
+        previousCompared = undefined
+      }
+    }
     return score
   }
 
-  function appendScore(index: number, score: TimelineDiffFrameScore) {
+  async function appendScore(index: number, score: TimelineDiffFrameScore) {
     if (message.type === 'tail' && score.status !== 'compared') {
       throw new Error(score.reason ?? 'Parallel frame comparison failed')
     }
-    if (index !== batchStart + batch.length) flushProgress()
+    if (index !== batchStart + batch.length) await flushProgress()
     if (batch.length === 0) batchStart = index
     batch.push(score)
     processedFrames++
@@ -671,13 +800,13 @@ async function analyze(
         try {
           const [left, right] = await readUnscaledPair(pair, a, b)
           assertNotCancelled(jobId)
-          appendScore(
+          await appendScore(
             index,
             compareScore(index, pair, left.data, right.data, left.opaque && right.opaque),
           )
         } catch (error) {
           assertNotCancelled(jobId)
-          appendScore(
+          await appendScore(
             index,
             makeScore(
               eventTimes[index],
@@ -701,7 +830,7 @@ async function analyze(
       const offset = slot * area * 2
       const left = data.subarray(offset, offset + area)
       const right = data.subarray(offset + area, offset + area * 2)
-      appendScore(index, compareScore(index, pair, left, right, true))
+      await appendScore(index, compareScore(index, pair, left, right, true))
       pair.a.pixels.remember(a.timing, left, true)
       pair.b.pixels.remember(b.timing, right, true)
     }
@@ -766,7 +895,7 @@ async function analyze(
           left.data,
           right.data,
           left.opaque && right.opaque,
-          false,
+          true,
         )
         if (!shouldStop()) post({ type: 'overview', jobId, index, frame })
       }
@@ -846,7 +975,7 @@ async function analyze(
     }
     const endIndex = message.type === 'tail' ? (message.endIndex ?? totalFrames) : totalFrames
     if (profile) profile.metadataMs = performance.now() - metadataStart
-    if (useOverview) {
+    if (useOverview && totalFrames > 0) {
       overviewMs = await runOverview(metadataByMediaId, plan !== null)
       for (const metadata of metadataByMediaId.values()) delete metadata.overviewDecodeCosts
       assertNotCancelled(jobId)
@@ -1003,7 +1132,7 @@ async function analyze(
       if (index !== firstIndex && !prioritize(index)) resumeBalancedWork(index)
       if (tails.length && index === split) {
         await disposeWorkspace()
-        flushProgress()
+        await flushProgress()
         const waitStart = profile ? performance.now() : 0
         const settled = await Promise.all(
           tails.map((tail) => tail.wait(() => !canPrioritize || priority === handledPriority)),
@@ -1022,7 +1151,7 @@ async function analyze(
       }
       if (finished[index]) {
         await disposeWorkspace()
-        flushProgress()
+        await flushProgress()
         const next = finished.indexOf(0, index)
         const limit = tails.length && split !== null && index < split ? split : endIndex
         index = (next === -1 ? limit : Math.min(next, limit)) - 1
@@ -1136,13 +1265,9 @@ async function analyze(
               assertNotCancelled(jobId)
               if (profile) profile.frameWaitMs += performance.now() - frameStart
               pending.push({ index, a: frameA, b: frameB })
-              if (
-                y + height * 2 === batched.canvas.height ||
-                Date.now() - lastProgressAt >= 500 ||
-                batch.length + pending.length >= 1024
-              ) {
+              if (y + height * 2 === batched.canvas.height || shouldFlushProgress(pending.length)) {
                 await flushPending()
-                if (batch.length >= 1024 || Date.now() - lastProgressAt >= 500) flushProgress()
+                if (shouldFlushProgress()) await flushProgress()
               }
               // 描画済みのフレームが連続して即時に返っても、中止を受け取る機会を設ける。
               const yieldEvery = Math.min(16, batched.canvas.height / (height * 2))
@@ -1184,15 +1309,15 @@ async function analyze(
         index--
         continue
       }
-      appendScore(index, score)
+      await appendScore(index, score)
       if (index === firstIndex && message.type === 'tail' && message.verifyKeyAt !== undefined) {
-        flushProgress()
+        await flushProgress()
       }
       if (index === firstIndex && (canSplit || canPrioritize) && score.status !== 'compared') {
         fallback = { reason: 'first-frame', index }
       }
       if (index === firstIndex && score.status === 'compared' && prioritize(index)) {
-        flushProgress()
+        await flushProgress()
         continue
       }
       if (
@@ -1203,7 +1328,7 @@ async function analyze(
         metadataA &&
         score.status === 'compared'
       ) {
-        flushProgress()
+        await flushProgress()
         try {
           const starts = secondSplit === undefined ? [split] : [split, secondSplit]
           const pair = workspace
@@ -1236,7 +1361,7 @@ async function analyze(
           // 子Workerを起動できない環境ではそのまま全編を走査する。
         }
       }
-      if (batch.length >= 1024 || Date.now() - lastProgressAt >= 500) flushProgress()
+      if (shouldFlushProgress()) await flushProgress()
       if (index % 16 === 15) await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
 
@@ -1257,7 +1382,7 @@ async function analyze(
     }
   } catch (error) {
     if (error instanceof CancelledAnalysisError || isCancelled(jobId)) {
-      flushProgress()
+      await flushProgress()
       await Promise.all(tails.map((tail) => tail.wait()))
       outcome = {
         type: 'finished',
@@ -1284,7 +1409,7 @@ async function analyze(
     await disposeWorkspace()
     jobs.delete(jobId)
   }
-  flushProgress()
+  await flushProgress()
   post(outcome)
   self.close()
 }

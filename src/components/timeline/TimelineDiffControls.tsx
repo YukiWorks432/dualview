@@ -13,6 +13,7 @@ import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
 import { Select } from '../ui/select'
+import { TimelineDiffList } from './TimelineDiffList'
 
 function statusLabel(status: string): string {
   switch (status) {
@@ -64,14 +65,14 @@ export function TimelineDiffControls() {
   const frameTable = useTimelineDiffStore((state) => state.frameTable)
   const samples = Object.entries(overview)
   let likelyCount = 0
-  let pendingCount = 0
+  let hasPendingOverview = false
   let pendingLikelyCount = 0
   for (const [index, frame] of samples) {
     const rate = frame.differenceRate ?? 0
     const likely = rate > 0 && rate >= areaThreshold
     if (likely) likelyCount++
     if (frameTable[Number(index)]) continue
-    pendingCount++
+    hasPendingOverview = true
     if (likely) pendingLikelyCount++
   }
   const hasHighlights = highlightCount > 0
@@ -89,9 +90,9 @@ export function TimelineDiffControls() {
       data-marquee-ignore
       role="group"
       aria-label="Timeline difference controls"
-      className="flex shrink-0 flex-col gap-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap min-[640px]:h-9 min-[640px]:flex-row min-[640px]:items-center min-[640px]:gap-2 min-[640px]:py-0"
+      className="flex shrink-0 flex-col gap-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap @min-[640px]/timeline:h-9 @min-[640px]/timeline:flex-row @min-[640px]/timeline:items-center @min-[640px]/timeline:gap-2 @min-[640px]/timeline:py-0"
     >
-      <div className="flex min-w-0 items-center gap-2 min-[640px]:shrink-0">
+      <div className="flex min-w-0 items-center gap-2 @min-[640px]/timeline:shrink-0">
         <div
           role="group"
           aria-label="Analysis actions"
@@ -148,6 +149,7 @@ export function TimelineDiffControls() {
           aria-label="Highlighted interval navigation"
           className="ml-auto inline-flex shrink-0 items-center gap-1"
         >
+          <TimelineDiffList />
           <button
             onClick={() => navigateTimelineDiffHighlight('previous')}
             disabled={!hasHighlights}
@@ -176,13 +178,13 @@ export function TimelineDiffControls() {
         className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
       >
         {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
-        {pendingCount > 0 && (
+        {hasPendingOverview && (
           <span className="text-amber-300">
             Overview: {pendingLikelyCount} likely{' '}
             {pendingLikelyCount === 1 ? 'difference' : 'differences'}
           </span>
         )}
-        {pendingCount > 0 && likelyCount >= samples.length * 0.8 && (
+        {hasPendingOverview && likelyCount >= samples.length * 0.8 && (
           <span className="text-amber-300">Check alignment, color, and timing</span>
         )}
         <label

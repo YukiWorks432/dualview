@@ -9,6 +9,10 @@ import {
 } from '../lib/media/timelineDiff'
 import type { IndexRange, TimelineDiffRange } from '../lib/media/timelineDiffParallel'
 import { timelineDiffProgressPercent } from '../lib/media/timelineDiffProgress'
+import {
+  retainTimelineDiffThumbnails,
+  type TimelineDiffThumbnail,
+} from '../lib/media/timelineDiffThumbnails'
 
 export type TimelineDiffResolution = 'standard' | 'detailed'
 export type TimelineDiffAnalysisStatus =
@@ -42,6 +46,14 @@ interface TimelineDiffStore {
   comparedRanges: IndexRange[]
   frames: TimelineDiffFrameScore[]
   segments: TimelineDiffSegment[]
+  thumbnails: ReadonlyMap<number, TimelineDiffThumbnail>
+  displayedThumbnailTimes: ReadonlySet<number>
+  setDisplayedThumbnailTimes: (times: readonly number[]) => void
+  receiveThumbnail: (
+    fingerprint: string,
+    colorThreshold: number,
+    thumbnail: TimelineDiffThumbnail,
+  ) => void
 
   setColorThreshold: (threshold: number) => void
   setResolution: (resolution: TimelineDiffResolution) => void
@@ -146,6 +158,22 @@ function clampThreshold(value: number): number {
   return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))
 }
 
+function updateThumbnails(
+  state: TimelineDiffStore,
+  segments: readonly TimelineDiffSegment[],
+  incoming: readonly TimelineDiffThumbnail[] = [],
+) {
+  if (!state.thumbnails.size && !incoming.length) return state.thumbnails
+  return retainTimelineDiffThumbnails(
+    state.thumbnails,
+    incoming,
+    new Set(segments.map((segment) => segment.maxDifferenceTime)),
+    state.displayedThumbnailTimes,
+  )
+}
+
+const emptyThumbnails: ReadonlyMap<number, TimelineDiffThumbnail> = new Map()
+
 function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffResolution) {
   const hasAnalysis = state.status !== 'idle' || state.frames.length > 0
   saveResult(state)
@@ -166,6 +194,7 @@ function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffRes
           comparedRanges: [],
           frames: [],
           segments: [],
+          thumbnails: emptyThumbnails,
           workerTimes: {},
         }
       : {}),
@@ -192,7 +221,19 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   comparedRanges: [],
   frames: [],
   segments: [],
+  thumbnails: emptyThumbnails,
   workerTimes: {},
+
+  displayedThumbnailTimes: new Set(),
+  setDisplayedThumbnailTimes: (times) => set({ displayedThumbnailTimes: new Set(times) }),
+  receiveThumbnail: (fingerprint, colorThreshold, thumbnail) =>
+    set((state) => {
+      if (state.sourceFingerprint !== fingerprint || state.colorThreshold !== colorThreshold) {
+        return state
+      }
+      if (state.thumbnails.has(thumbnail.sampleTime)) return state
+      return { thumbnails: updateThumbnails(state, state.segments, [thumbnail]) }
+    }),
 
   setResolution: (resolution) =>
     set((state) =>
@@ -208,6 +249,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       )
       return {
         colorThreshold,
+        thumbnails: emptyThumbnails,
         frameTable,
         overview: Object.fromEntries(
           Object.entries(state.overview).map(([index, frame]) => [
@@ -224,10 +266,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
     set((state) => {
       const areaThreshold = clampThreshold(threshold)
       if (areaThreshold === state.areaThreshold) return state
-      return {
-        areaThreshold,
-        segments: buildSegments(state.frameTable, state.comparedRanges, areaThreshold),
-      }
+      const segments = buildSegments(state.frameTable, state.comparedRanges, areaThreshold)
+      return { areaThreshold, segments, thumbnails: updateThumbnails(state, segments) }
     }),
 
   beginAnalysis: (jobId, sourceFingerprint) => {
@@ -249,6 +289,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       comparedRanges: [],
       frames: [],
       segments: [],
+      thumbnails: emptyThumbnails,
       workerTimes: {},
     })
   },
@@ -277,7 +318,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         : state,
     ),
 
-  receiveFrames: (jobId, { startIndex, frames: batch }, totalFrames, worker = 0) =>
+  receiveFrames: (jobId, { startIndex, frames: batch, thumbnails }, totalFrames, worker = 0) =>
     set((state) => {
       if (state.jobId !== jobId) return state
       const frameTable = state.frameTable.slice()
@@ -290,19 +331,25 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       }
       if (completedFrames === state.completedFrames) return state
       const comparedRanges = mergeRange(state.comparedRanges, startIndex, startIndex + batch.length)
+      const segments =
+        startIndex === state.frameTable.length
+          ? appendTimelineDiffSegments(
+              state.segments,
+              state.frames,
+              frameTable.slice(startIndex),
+              state.areaThreshold,
+            )
+          : buildSegments(frameTable, comparedRanges, state.areaThreshold)
       return {
         frameTable,
         comparedRanges,
         frames: frameTable.flat(),
-        segments:
-          startIndex === state.frameTable.length
-            ? appendTimelineDiffSegments(
-                state.segments,
-                state.frames,
-                frameTable.slice(startIndex),
-                state.areaThreshold,
-              )
-            : buildSegments(frameTable, comparedRanges, state.areaThreshold),
+        segments,
+        thumbnails: updateThumbnails(
+          state,
+          segments,
+          thumbnails?.colorThreshold === state.colorThreshold ? thumbnails.entries : [],
+        ),
         completedFrames,
         totalFrames,
         workerTimes: { ...state.workerTimes, [worker]: batch[batch.length - 1].endTime },
@@ -359,6 +406,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         comparedRanges: [],
         frames: [],
         segments: [],
+        thumbnails: emptyThumbnails,
         workerTimes: {},
       }
     }),
@@ -377,6 +425,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       return {
         ...result,
         overview: {},
+        thumbnails: emptyThumbnails,
         frameTable,
         frames: frameTable.flat(),
         sourceFingerprint: fingerprint,

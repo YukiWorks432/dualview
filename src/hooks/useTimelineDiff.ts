@@ -6,6 +6,10 @@ import type {
   TimelineDiffSource,
   TimelineDiffWorkerResponse,
 } from '../lib/media/timelineDiffParallel'
+import type {
+  TimelineDiffThumbnailRequest,
+  TimelineDiffThumbnailResponse,
+} from '../lib/media/timelineDiffThumbnails'
 import { useMediaStore } from '../stores/mediaStore'
 import { usePersistenceStore } from '../stores/persistenceStore'
 import { usePlaybackStore } from '../stores/playbackStore'
@@ -120,6 +124,7 @@ function buildSnapshot(
       clipsB,
       sources,
       colorThreshold: useTimelineDiffStore.getState().colorThreshold,
+      thumbnailAreaThreshold: useTimelineDiffStore.getState().areaThreshold,
       resolution,
     },
   }
@@ -285,6 +290,54 @@ export function resumeTimelineDiffAnalysis(): void {
 export function canRestoreTimelineDiffSettings(resolution: TimelineDiffResolution): boolean {
   const { fingerprint } = buildSnapshot(resolution)
   return useTimelineDiffStore.getState().hasResult(fingerprint)
+}
+
+export function requestTimelineDiffThumbnails(
+  fingerprint: string,
+  sampleTimes: number[],
+  onUnavailable: (sampleTime: number) => void,
+): () => void {
+  const { input, fingerprint: current } = buildSnapshot()
+  if (fingerprint !== current) return () => {}
+  const remaining = new Set(sampleTimes)
+  const { colorThreshold } = input
+  const fail = () => {
+    for (const time of remaining) onUnavailable(time)
+    remaining.clear()
+  }
+  let worker: Worker
+  try {
+    worker = new Worker(new URL('../lib/media/timelineDiff.worker.ts', import.meta.url), {
+      type: 'module',
+    })
+  } catch {
+    fail()
+    return () => {}
+  }
+  worker.onmessage = ({ data }: MessageEvent<TimelineDiffThumbnailResponse>) => {
+    if (!remaining.delete(data.sampleTime)) return
+    if (data.thumbnail) {
+      useTimelineDiffStore.getState().receiveThumbnail(fingerprint, colorThreshold, data.thumbnail)
+    } else {
+      onUnavailable(data.sampleTime)
+    }
+    if (!remaining.size) worker.terminate()
+  }
+  worker.onerror = () => {
+    worker.terminate()
+    fail()
+  }
+  try {
+    worker.postMessage({
+      type: 'thumbnails',
+      input,
+      sampleTimes,
+    } satisfies TimelineDiffThumbnailRequest)
+  } catch {
+    worker.terminate()
+    fail()
+  }
+  return () => worker.terminate()
 }
 
 export function useTimelineDiffLifecycle(): void {

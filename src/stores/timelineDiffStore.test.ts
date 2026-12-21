@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import type { TimelineDiffThumbnail } from '../lib/media/timelineDiffThumbnails'
 import { useTimelineDiffStore } from './timelineDiffStore'
 
 describe('timeline difference session results', () => {
@@ -256,4 +257,73 @@ it('keeps out-of-order results, ignores overlaps and joins highlights only acros
     comparedRanges: [{ startIndex: 0, endIndex: 6 }],
     segments: [{ startTime: 0, endTime: 5, maxDifferenceRate: 0.5, maxDifferenceTime: 2.5 }],
   })
+})
+
+it('keeps the actual peak thumbnail as parallel ranges join and releases masks at a new threshold', () => {
+  const store = useTimelineDiffStore.getState()
+  store.setAreaThreshold(0.02)
+  store.setColorThreshold(0.1)
+  store.beginAnalysis('peaks', 'peak-input')
+  const frame = (startTime: number, low: number, high: number) => {
+    const counts = new Uint32Array(102)
+    counts[20] = low
+    counts[50] = high
+    return {
+      startTime,
+      endTime: startTime + 1,
+      sampleTime: startTime + 0.5,
+      status: 'compared' as const,
+      differenceRate: (low + high) / 10,
+      histogram: { counts, pixelCount: 10 },
+    }
+  }
+  const image = (sampleTime: number): TimelineDiffThumbnail => ({
+    sampleTime,
+    images: [new Blob(), new Blob(), new Blob()],
+  })
+  const early = image(0.5)
+  const late = image(1.5)
+  const cache = () => useTimelineDiffStore.getState().thumbnails
+
+  // The tail reports first. After the prefix arrives, its eight changed pixels
+  // exceed the tail's five. At threshold 0.3, only the tail's five still count.
+  store.receiveFrames(
+    'peaks',
+    {
+      startIndex: 1,
+      frames: [frame(1, 0, 5)],
+      thumbnails: { colorThreshold: 0.1, entries: [late] },
+    },
+    2,
+    1,
+  )
+  expect(cache().get(1.5)).toBe(late)
+  store.receiveFrames(
+    'peaks',
+    {
+      startIndex: 0,
+      frames: [frame(0, 8, 0)],
+      thumbnails: { colorThreshold: 0.1, entries: [early] },
+    },
+    2,
+  )
+  expect([...cache().values()]).toEqual([early])
+
+  store.setColorThreshold(0.3)
+  expect(useTimelineDiffStore.getState().segments[0].maxDifferenceTime).toBe(1.5)
+  expect(cache().size).toBe(0)
+  store.receiveThumbnail('peak-input', 0.1, late)
+  expect(cache().size).toBe(0)
+  const regenerated = image(1.5)
+  store.receiveThumbnail('peak-input', 0.3, regenerated)
+  expect(cache().get(1.5)).toBe(regenerated)
+
+  store.setColorThreshold(0.1)
+  expect(useTimelineDiffStore.getState().segments[0].maxDifferenceTime).toBe(0.5)
+  expect(cache().size).toBe(0)
+  store.receiveThumbnail('peak-input', 0.1, early)
+  expect(cache().get(0.5)).toBe(early)
+  store.invalidate()
+  store.receiveThumbnail('peak-input', 0.1, early)
+  expect(cache().size).toBe(0)
 })

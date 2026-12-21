@@ -90,6 +90,12 @@ The first analysis starts automatically once both tracks have supported videos. 
 timeline to run it again. Click the difference lane to seek, or use its previous/next controls to visit
 highlighted intervals. Adjust thresholds and resolution as needed.
 
+Open the Differences list to see each highlighted interval's start, duration, peak difference,
+and the A, B, and difference mask thumbnails at the peak frame. Compared intervals appear during
+analysis. A mask pixel is white if its source area contains any difference, and black if the entire area matches.
+Select an interval or focus it with Tab and press Enter to seek to its peak frame. Missing thumbnails
+load when their page is displayed, including after threshold changes.
+
 A dedicated Worker maps encoded frame timestamps through clip trims, playback speed, and reverse
 playback, then decodes and compares them with Mediabunny. This includes ProRes and does not seek or pause
 the shared preview. Image clips are not supported by this video-frame analysis.
