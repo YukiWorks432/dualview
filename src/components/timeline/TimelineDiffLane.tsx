@@ -9,6 +9,7 @@ import {
 } from '../../lib/media/timelineDiff'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
+import { formatDifferenceRate } from './formatDifferenceRate'
 
 interface TimelineDiffLaneProps {
   duration: number
@@ -139,15 +140,15 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
   const hoveredSegment = hovered ? findTimelineDiffSegmentAtTime(segments, hovered.time) : null
 
   const hoverTitle = hoveredOverview
-    ? `Overview sample at ${hoveredOverview.sampleTime.toFixed(3)}s · ${((hoveredOverview.differenceRate ?? 0) * 100).toFixed(2)}% differing area`
+    ? `Overview sample at ${hoveredOverview.sampleTime.toFixed(3)}s · ${formatDifferenceRate(hoveredOverview.differenceRate ?? 0, 2)} differing area`
     : hoveredFrame
       ? [
           `${hoveredFrame.startTime.toFixed(3)}–${hoveredFrame.endTime.toFixed(3)}s`,
           hoveredFrame.status === 'compared'
-            ? `Frame difference: ${((hoveredFrame.differenceRate ?? 0) * 100).toFixed(2)}%`
+            ? `Frame difference: ${formatDifferenceRate(hoveredFrame.differenceRate ?? 0, 2)}`
             : `${hoveredFrame.status}: ${hoveredFrame.reason ?? 'Frame unavailable'}`,
           hoveredSegment
-            ? `Highlight peak: ${(hoveredSegment.maxDifferenceRate * 100).toFixed(2)}% at ${hoveredSegment.maxDifferenceTime.toFixed(3)}s`
+            ? `Highlight peak: ${formatDifferenceRate(hoveredSegment.maxDifferenceRate, 2)} at ${hoveredSegment.maxDifferenceTime.toFixed(3)}s`
             : null,
         ]
           .filter(Boolean)

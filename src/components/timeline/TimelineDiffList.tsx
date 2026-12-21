@@ -1,17 +1,20 @@
 import { List } from 'lucide-react'
-import { memo, useEffect, useLayoutEffect, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { requestTimelineDiffThumbnails } from '../../hooks/useTimelineDiff'
+import { inspectTimelineDiff } from '../../lib/media/timelineDiffNavigation'
 import type { TimelineDiffThumbnail } from '../../lib/media/timelineDiffThumbnails'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog'
+import { formatDifferenceRate } from './formatDifferenceRate'
 
 const pageSize = 8
 const controlClass =
   'surface-control ui-radius-sm border px-2 py-1 text-text-secondary disabled:opacity-40'
 
 export function TimelineDiffList() {
+  const dialog = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -22,7 +25,15 @@ export function TimelineDiffList() {
         <List className="h-3 w-3" aria-hidden="true" />
         Differences
       </DialogTrigger>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 p-3">
+      <DialogContent
+        ref={dialog}
+        initialFocus={() => {
+          const current = dialog.current?.querySelector<HTMLButtonElement>('[aria-current="true"]')
+          current?.scrollIntoView({ block: 'nearest' })
+          return current ?? true
+        }}
+        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 p-3"
+      >
         <DialogTitle className="pr-9 text-sm font-medium">Difference list</DialogTitle>
         {open && <DifferenceListRows onSelect={() => setOpen(false)} />}
       </DialogContent>
@@ -36,7 +47,19 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
   const fingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
   const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
   const thumbnails = useTimelineDiffStore((state) => state.thumbnails)
-  const [requestedPage, setPage] = useState(0)
+  const progress = useTimelineDiffStore((state) => state.progress)
+  const message = useTimelineDiffStore((state) => state.message)
+  const [selectedTime] = useState(() => usePlaybackStore.getState().currentTime)
+  const [requestedPage, setPage] = useState(() =>
+    Math.floor(
+      Math.max(
+        0,
+        segments.findIndex((segment) => segment.maxDifferenceTime === selectedTime),
+      ) / pageSize,
+    ),
+  )
+  const list = useRef<HTMLOListElement>(null)
+  const changedPage = useRef(false)
   const lastPage = Math.max(0, Math.ceil(segments.length / pageSize) - 1)
   const page = Math.min(lastPage, requestedPage)
   const rows = segments.slice(page * pageSize, (page + 1) * pageSize)
@@ -64,15 +87,40 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
     })
   }, [fingerprint, timeKey, requestKey])
 
-  const running = status === 'analyzing' || status === 'cancelling'
+  useLayoutEffect(() => {
+    const element = list.current
+    if (!element) return
+    if (!changedPage.current) return
+    element.scrollTop = 0
+    element.querySelector('button')?.focus({ preventScroll: true })
+  }, [page])
+
+  const summary = {
+    idle: 'Not analyzed. Add clips to A and B and run Analyze.',
+    analyzing: 'Analysis in progress',
+    cancelling: 'Stopping analysis',
+    partial: 'Partial results',
+    complete: 'Analysis complete',
+    stale: 'Outdated results',
+    unsupported: 'Unsupported',
+    error: 'Analysis failed',
+  }[status]
+  const showProgress = status === 'partial' || status === 'analyzing' || status === 'cancelling'
   return (
     <>
       <p className="text-xs text-text-secondary" role="status">
-        {segments.length} highlighted {segments.length === 1 ? 'interval' : 'intervals'}
-        {running && ' · Analysis in progress'}
+        {summary}
+        {showProgress && ` · Scanned ${progress}%`}
+        {(segments.length > 0 || showProgress || status === 'complete') &&
+          ` · ${segments.length} highlighted ${segments.length === 1 ? 'interval' : 'intervals'}`}
+        {message && status !== 'complete' && <span className="block">{message}</span>}
       </p>
       {rows.length ? (
-        <ol aria-label="Highlighted intervals" className="min-h-0 space-y-2 overflow-y-auto pr-1">
+        <ol
+          ref={list}
+          aria-label="Highlighted intervals"
+          className="min-h-0 space-y-2 overflow-y-auto pr-1"
+        >
           {rows.map((segment) => {
             const time = segment.maxDifferenceTime
             const thumbnail = thumbnails.get(time)
@@ -81,21 +129,22 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
               <li key={segment.startTime}>
                 <button
                   type="button"
-                  className="surface-control ui-radius-sm flex w-full flex-col gap-2 border p-2 text-left text-xs text-text-primary hover:bg-surface-hover"
+                  className="surface-control ui-radius-sm flex w-full flex-col gap-2 border p-2 text-left text-xs text-text-primary hover:bg-surface-hover aria-current:border-accent"
+                  aria-current={time === selectedTime || undefined}
                   onClick={() => {
-                    usePlaybackStore.getState().seek(time, { exact: true })
+                    inspectTimelineDiff(time)
                     onSelect()
                   }}
                 >
                   <span className="flex flex-wrap gap-x-3 gap-y-1">
                     <span>Start {segment.startTime.toFixed(3)} s</span>
                     <span>Duration {(segment.endTime - segment.startTime).toFixed(3)} s</span>
-                    <span>Peak {(segment.maxDifferenceRate * 100).toFixed(1)}%</span>
+                    <span>Peak {formatDifferenceRate(segment.maxDifferenceRate, 1)}</span>
                   </span>
                   {thumbnail ? (
                     <DifferenceThumbnails thumbnail={thumbnail} />
                   ) : (
-                    <span className="text-text-muted">
+                    <span className="h-[83px] text-text-muted">
                       {failed ? 'Thumbnails unavailable' : 'Loading thumbnails…'}
                     </span>
                   )}
@@ -104,16 +153,21 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
             )
           })}
         </ol>
-      ) : (
-        <p className="text-xs text-text-muted">No highlighted intervals{running ? ' yet.' : '.'}</p>
-      )}
+      ) : status === 'complete' ? (
+        <p className="text-xs text-text-muted">
+          No highlighted intervals at the current thresholds.
+        </p>
+      ) : null}
       {lastPage > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <button
             type="button"
             className={controlClass}
             disabled={page === 0}
-            onClick={() => setPage(page - 1)}
+            onClick={() => {
+              changedPage.current = true
+              setPage(page - 1)
+            }}
           >
             Previous page
           </button>
@@ -124,7 +178,10 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
             type="button"
             className={controlClass}
             disabled={page === lastPage}
-            onClick={() => setPage(page + 1)}
+            onClick={() => {
+              changedPage.current = true
+              setPage(page + 1)
+            }}
           >
             Next page
           </button>

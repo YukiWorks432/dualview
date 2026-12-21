@@ -12,6 +12,7 @@ import { estimateTimelineDiffSeconds } from '../../lib/media/timelineDiffProgres
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog'
 import { Select } from '../ui/select'
 import { TimelineDiffList } from './TimelineDiffList'
 
@@ -90,15 +91,17 @@ export function TimelineDiffControls() {
       data-marquee-ignore
       role="group"
       aria-label="Timeline difference controls"
-      className="flex shrink-0 flex-col gap-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap @min-[640px]/timeline:h-9 @min-[640px]/timeline:flex-row @min-[640px]/timeline:items-center @min-[640px]/timeline:gap-2 @min-[640px]/timeline:py-0"
+      className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap"
     >
-      <div className="flex min-w-0 items-center gap-2 @min-[640px]/timeline:shrink-0">
+      <div className="flex min-w-0 grow flex-wrap items-center gap-x-2 gap-y-1">
         <div
           role="group"
           aria-label="Analysis actions"
-          className="flex min-w-0 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1"
         >
-          <span className="font-medium text-text-secondary">A/B difference</span>
+          <span className="hidden font-medium text-text-secondary @min-[640px]/timeline:inline">
+            A/B difference
+          </span>
           <span className="text-text-muted" title={message ?? undefined}>
             {statusLabel(status)}
           </span>
@@ -175,7 +178,7 @@ export function TimelineDiffControls() {
       <div
         role="group"
         aria-label="Analysis settings"
-        className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
       >
         {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
         {hasPendingOverview && (
@@ -261,20 +264,30 @@ export function TimelineDiffControls() {
             </button>
           </>
         )}
-        <span
-          className="flex items-center gap-1 text-text-muted"
-          aria-label="Difference lane legend"
-        >
-          <i className="h-2 w-2 bg-[#ff6974]" /> Diff
-          <i className="ml-1 h-2 w-2 bg-[#e6a23c]" /> Gap
-          <i className="ml-1 h-2 w-2 bg-[#a78bfa]" /> Unsupported
-          <i className="ml-1 h-2 w-2 bg-[#f87171]" /> Error
-          <span title="Gray marks show overview samples. Yellow marks show samples above the highlight threshold.">
-            <i className="mr-0.5 inline-block h-2 w-1 bg-slate-400" />
-            <i className="mr-1 inline-block h-2 w-1 bg-amber-300" />
-            Overview sample
-          </span>
-        </span>
+        <Dialog>
+          <DialogTrigger className="surface-control ui-radius-sm h-6 border px-1.5 text-text-secondary">
+            Legend
+          </DialogTrigger>
+          <DialogContent className="p-4 text-xs">
+            <DialogTitle className="mb-3 text-sm">Difference lane legend</DialogTitle>
+            <span className="flex flex-wrap items-center gap-1 text-text-muted">
+              <i className="h-2 w-2 bg-[#ff6974]" /> Diff
+              <i className="ml-1 h-2 w-2 bg-[#e6a23c]" /> Gap
+              <i className="ml-1 h-2 w-2 bg-[#a78bfa]" /> Unsupported
+              <i className="ml-1 h-2 w-2 bg-[#f87171]" /> Error
+              <span>
+                <i className="mr-0.5 inline-block h-2 w-1 bg-slate-400" />
+                <i className="mr-1 inline-block h-2 w-1 bg-amber-300" />
+                Overview sample
+              </span>
+            </span>
+
+            <p className="mt-2">
+              Gray marks show overview samples. Yellow marks show samples above the highlight
+              threshold.
+            </p>
+          </DialogContent>
+        </Dialog>
       </div>
     </div>
   )

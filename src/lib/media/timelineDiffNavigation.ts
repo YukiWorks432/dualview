@@ -2,11 +2,17 @@ import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
 import { findNextTimelineDiffSegment } from './timelineDiff'
 
+export function inspectTimelineDiff(time: number) {
+  const playback = usePlaybackStore.getState()
+  if (playback.isPlaying) playback.pause()
+  playback.seek(time, { exact: true })
+}
+
 export function navigateTimelineDiffHighlight(direction: 'previous' | 'next') {
   const { segments } = useTimelineDiffStore.getState()
-  const { currentTime, seek } = usePlaybackStore.getState()
+  const { currentTime } = usePlaybackStore.getState()
   const segment = findNextTimelineDiffSegment(segments, currentTime, direction)
-  if (segment) seek(segment.maxDifferenceTime, { exact: true })
+  if (segment) inspectTimelineDiff(segment.maxDifferenceTime)
 }
 
 export function handleTimelineDiffShortcut(event: KeyboardEvent): boolean {
