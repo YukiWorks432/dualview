@@ -190,7 +190,7 @@ test('旧プロジェクトのクリップ範囲を保持し、新しいフレ�
   )
   const input = page.getByLabel('long-quality-high.webmを再指定', { exact: true })
   await input.setInputFiles(fixture)
-  await expect(input).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '素材の読み込み' })).toHaveCount(0)
   expect(
     await page.evaluate(async () => {
       const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
