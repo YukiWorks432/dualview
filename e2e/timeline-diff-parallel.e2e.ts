@@ -27,6 +27,7 @@ test('compares the frames across an AVC split exactly once, including after work
     'serial',
     'parallel',
     'failure',
+    'priority-timeout',
     'batch-context-restored',
     'batch-read-failure',
     'staggered',
@@ -45,6 +46,7 @@ test('compares the frames across an AVC split exactly once, including after work
     'third-failure',
     'resume-balanced',
     'resume-default-past-split',
+    'resume-priority-past-split',
   ] as const) {
     const longer = [
       'long-serial',
@@ -52,6 +54,7 @@ test('compares the frames across an AVC split exactly once, including after work
       'third-failure',
       'resume-balanced',
       'resume-default-past-split',
+      'resume-priority-past-split',
     ].includes(mode)
     const duration = longer ? 30 : 10
     const fixture = longer ? 'partition' : 'split'
@@ -93,6 +96,7 @@ test('compares the frames across an AVC split exactly once, including after work
           readbackBatchSize: serial ? 1 : 8,
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
           balanceResume: mode === 'resume-balanced',
+          priority: mode === 'resume-priority-past-split' ? { time: 25 } : undefined,
         }
         const prefixes: Partial<Record<typeof mode, number>> = {
           'resume-before': 23,
@@ -101,6 +105,7 @@ test('compares the frames across an AVC split exactly once, including after work
           'resume-last': 99,
           'resume-balanced': 180,
           'resume-default-past-split': 199,
+          'resume-priority-past-split': 199,
           stale: 49,
         }
         const reuse = mode === 'reuse-tail' || mode === 'reject-tail'
@@ -189,7 +194,7 @@ test('compares the frames across an AVC split exactly once, including after work
             const failed = ${mode === 'failure'} || (++workers === 2 && ${mode === 'third-failure'})
             const broken = new Blob(['throw new Error("worker unavailable")'], { type: 'text/javascript' })
             const idle = new Blob(['self.onmessage = () => {}'], { type: 'text/javascript' })
-            super(failed ? URL.createObjectURL(broken) : ${mode === 'batch-read-failure'} ? URL.createObjectURL(idle) : url, options)
+            super(failed ? URL.createObjectURL(broken) : ${mode === 'batch-read-failure' || mode === 'priority-timeout'} ? URL.createObjectURL(idle) : url, options)
           }
           terminate() {
             tailStopped = true
@@ -207,6 +212,14 @@ test('compares the frames across an AVC split exactly once, including after work
         let firstTail: TimelineDiffRange | undefined
         let completedBeforeTail: number | undefined
         let finished: Extract<TimelineDiffWorkerResponse, { type: 'finished' }> | undefined
+        const seeking =
+          mode === 'priority-timeout'
+            ? setInterval(
+                () =>
+                  worker.postMessage({ type: 'priority', jobId: 'test', priority: { time: 0 } }),
+                100,
+              )
+            : undefined
         try {
           await new Promise<void>((resolve, reject) => {
             worker.onerror = (event) => reject(new Error(event.message))
@@ -264,6 +277,7 @@ test('compares the frames across an AVC split exactly once, including after work
             captured: captured ? { totalFrames: duration * 10, ranges: captured } : undefined,
           }
         } finally {
+          clearInterval(seeking)
           worker.terminate()
           URL.revokeObjectURL(url)
         }
@@ -308,6 +322,7 @@ test('compares the frames across an AVC split exactly once, including after work
       'three-way': 200,
       'third-failure': 100,
       'resume-balanced': 50,
+      'resume-priority-past-split': 50,
     }
     expect(result.finished, mode).toMatchObject({
       status: 'complete',
@@ -328,11 +343,17 @@ test('compares the frames across an AVC split exactly once, including after work
       expect(result.splits).toBe(0)
       expect(result.finished?.fallback).toEqual({ reason: 'past-split', index: 199 })
     }
+    if (mode === 'resume-priority-past-split') {
+      expect(result.firstTail?.frames[0].startTime).toBe(25)
+      expect(result.finished?.fallback).toBeUndefined()
+    }
     if (mode === 'resume-balanced') {
       expect(result.finished?.splitIndex).toBe(250)
     }
     if (mode === 'failure')
       expect(result.finished?.fallback).toEqual({ reason: 'worker-error', index: 50 })
+    if (mode === 'priority-timeout')
+      expect(result.finished?.fallback).toEqual({ reason: 'timeout', index: 50 })
     if (mode === 'batch-context-restored' || mode === 'batch-read-failure') {
       expect(result.finished?.fallback).toEqual({ reason: 'parent-error', index: 1 })
     }

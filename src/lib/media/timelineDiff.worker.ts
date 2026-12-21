@@ -18,6 +18,7 @@ import {
 import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
 import {
   planTimelineDiff,
+  findTimelineDiffPriorityRange,
   matchesResumePoint,
   type ResumePoint,
   startTimelineDiffTail,
@@ -27,6 +28,7 @@ import {
   type TimelineDiffSource,
   type TimelineDiffWorkerResponse,
   type TimelineDiffProfile,
+  type TimelineDiffPriority,
 } from './timelineDiffParallel'
 import { createUhdScaler } from './timelineDiffScale'
 
@@ -34,6 +36,7 @@ type WorkerRequest =
   | { type: 'analyze'; jobId: string; input: TimelineDiffRequest; resume?: ResumePoint }
   | TailRequest
   | { type: 'previewActivity'; jobId: string; playing: boolean }
+  | { type: 'priority'; jobId: string; priority: TimelineDiffPriority }
   | { type: 'cancel'; jobId: string }
 
 interface OpenVideoInput {
@@ -83,6 +86,8 @@ const jobs = new Map<string, AbortController>()
 // 解析ごとに専用 Worker を使う。シーク直後は次のコマ送りにも余裕を残す。
 let playing = false
 let previewUntil = 0
+let priority: TimelineDiffPriority | undefined
+let notifyPriority: (() => void) | undefined
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   const message = event.data
@@ -96,6 +101,14 @@ self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
     jobs.get(message.jobId)?.abort()
     return
   }
+  if (message.type === 'priority') {
+    if (jobs.has(message.jobId)) {
+      priority = message.priority
+      notifyPriority?.()
+    }
+    return
+  }
+  priority = message.input.priority
   const controller = new AbortController()
   jobs.set(message.jobId, controller)
   void analyze(message, controller.signal)
@@ -552,6 +565,7 @@ async function analyze(
   const resume = message.type === 'analyze' ? message.resume : undefined
   let resumable = !!resume
   let tailFrames = 0
+  let priorityStartIndex: number | undefined
   let reusedFrames = 0
   let fallback: { reason: string; index: number } | undefined
   let processedFrames = 0
@@ -759,17 +773,121 @@ async function analyze(
         }
       }
     }
+    const canUseTwoWorkers =
+      navigator.hardwareConcurrency >= 4 && (memory === undefined || memory > 4)
     const canSplit =
       split !== null &&
       firstIndex < split &&
-      navigator.hardwareConcurrency >= (secondSplit === undefined ? 4 : 6) &&
-      (memory === undefined || memory > 4)
+      canUseTwoWorkers &&
+      (secondSplit === undefined || navigator.hardwareConcurrency >= 6)
+    const canPrioritize =
+      plan !== null &&
+      request.parallel &&
+      !request.diagnosticThreeWay &&
+      request.duration >= 10 &&
+      canUseTwoWorkers
+    const balancedSplit = canSplit ? split : null
     if (message.type === 'analyze' && request.parallel && !canSplit) {
       fallback = {
         reason: split === null ? 'ineligible' : firstIndex >= split ? 'past-split' : 'device',
         index: firstIndex,
       }
     }
+    function launchTail(startIndex: number, endIndex: number, part: number, verifyKeyAt?: number) {
+      tails.push(
+        startTimelineDiffTail(
+          {
+            type: 'tail',
+            jobId,
+            input: request,
+            metadata: metadataByMediaId,
+            eventTimes,
+            startIndex,
+            endIndex,
+            verifyKeyAt,
+          },
+          signal,
+          (range) => {
+            finished.fill(1, range.startIndex, range.startIndex + range.frames.length)
+            tailFrames += range.frames.length
+            post({ type: 'progress', jobId, range, totalFrames, worker: part + 1 })
+          },
+        ),
+      )
+    }
+
+    let handledPriority: TimelineDiffPriority | undefined
+    let lastPriorityRange: { keyTime: number; endIndex: number } | undefined
+    function assignTail(
+      range: { startIndex: number; endIndex: number; keyTime: number },
+      index: number,
+    ) {
+      const child = tails[0]
+      if (child?.profile) childProfiles.push(...child.profile)
+      stopTails()
+      try {
+        launchTail(range.startIndex, range.endIndex, 0, range.keyTime)
+        split = range.startIndex
+        fallback = undefined
+        return true
+      } catch {
+        fallback = { reason: 'startup', index }
+        return false
+      }
+    }
+
+    function resumeBalancedWork(index: number) {
+      if (
+        !lastPriorityRange ||
+        !tails[0]?.completed ||
+        balancedSplit === null ||
+        balancedSplit <= index ||
+        finished[balancedSplit]
+      )
+        return
+      // 優先区間を確定した子Workerの枠を、中央付近の未解析区間に回す。
+      const covered = finished.indexOf(1, balancedSplit)
+      const a = metadataByMediaId.get(request.clipsA[0].mediaId)!
+      assignTail(
+        {
+          startIndex: balancedSplit,
+          endIndex: covered < 0 ? endIndex : covered,
+          keyTime: a.frames[balancedSplit].timestamp,
+        },
+        index,
+      )
+      lastPriorityRange = undefined
+    }
+
+    function prioritize(index: number) {
+      if (!canPrioritize || !priority || priority === handledPriority) return false
+      handledPriority = priority
+      if (tails.some((tail) => tail.failure)) return false
+      if (fallback && fallback.reason !== 'ineligible' && fallback.reason !== 'past-split') {
+        return false
+      }
+      const range = findTimelineDiffPriorityRange(
+        priority,
+        request,
+        metadataByMediaId,
+        eventTimes,
+        finished,
+        index,
+      )
+      if (!range) return false
+      if (
+        tails.length &&
+        lastPriorityRange?.keyTime === range.keyTime &&
+        lastPriorityRange.endIndex === range.endIndex
+      )
+        return false
+      if (!assignTail(range, index)) return false
+      lastPriorityRange = range
+      priorityStartIndex = range.startIndex
+      return true
+    }
+
+    if (canPrioritize) notifyPriority = () => tails.forEach((tail) => tail.notifyPriority())
     for (let index = firstIndex; index < endIndex; index++) {
       // 再生中も解析を進める。停止・シーク時は先読みを解放し、連続操作が終わるのを待つ。
       if (playing) {
@@ -784,13 +902,20 @@ async function analyze(
         }
       }
       assertNotCancelled(jobId)
+      if (index !== firstIndex && !prioritize(index)) resumeBalancedWork(index)
       if (tails.length && index === split) {
         await disposeWorkspace()
         flushProgress()
         const waitStart = profile ? performance.now() : 0
-        await Promise.all(tails.map((tail) => tail.wait()))
+        const settled = await Promise.all(
+          tails.map((tail) => tail.wait(() => !canPrioritize || priority === handledPriority)),
+        )
         if (profile) profile.tailWaitMs += performance.now() - waitStart
         assertNotCancelled(jobId)
+        if (settled.includes(false)) {
+          index--
+          continue
+        }
         for (const tail of tails) {
           if (tail.profile) childProfiles.push(...tail.profile)
           if (!fallback && tail.failure) fallback = { reason: tail.failure, index: tail.received }
@@ -888,6 +1013,13 @@ async function analyze(
                 plan !== null || message.type === 'tail',
                 profile,
               )
+              if (
+                message.type === 'tail' &&
+                message.verifyKeyAt !== undefined &&
+                !(await canStartTail(workspace, message.verifyKeyAt))
+              ) {
+                throw new Error('Priority keyframe could not be verified')
+              }
             }
 
             assertNotCancelled(jobId)
@@ -955,8 +1087,15 @@ async function analyze(
         continue
       }
       appendScore(index, score)
-      if (index === firstIndex && canSplit && score.status !== 'compared') {
+      if (index === firstIndex && message.type === 'tail' && message.verifyKeyAt !== undefined) {
+        flushProgress()
+      }
+      if (index === firstIndex && (canSplit || canPrioritize) && score.status !== 'compared') {
         fallback = { reason: 'first-frame', index }
+      }
+      if (index === firstIndex && score.status === 'compared' && prioritize(index)) {
+        flushProgress()
+        continue
       }
       if (
         index === firstIndex &&
@@ -987,25 +1126,7 @@ async function analyze(
                 starts[part + 1] ?? endIndex,
                 covered < 0 ? endIndex : covered,
               )
-              tails.push(
-                startTimelineDiffTail(
-                  {
-                    type: 'tail',
-                    jobId,
-                    input: request,
-                    metadata: metadataByMediaId,
-                    eventTimes,
-                    startIndex,
-                    endIndex: tailEnd,
-                  },
-                  signal,
-                  (range) => {
-                    finished.fill(1, range.startIndex, range.startIndex + range.frames.length)
-                    tailFrames += range.frames.length
-                    post({ type: 'progress', jobId, range, totalFrames, worker: part + 1 })
-                  },
-                ),
-              )
+              launchTail(startIndex, tailEnd, part)
             }
           } else {
             fallback = { reason: 'keyframe', index }
@@ -1027,6 +1148,7 @@ async function analyze(
       jobId,
       status: 'complete',
       splitIndex: split ?? undefined,
+      priorityStartIndex,
       secondSplitIndex: secondSplit,
       tailFrames,
       reusedFrames,
@@ -1057,6 +1179,7 @@ async function analyze(
       }
     }
   } finally {
+    notifyPriority = undefined
     stopTails()
     pending.length = 0
     await disposeWorkspace()
