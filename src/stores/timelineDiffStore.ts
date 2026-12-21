@@ -42,6 +42,7 @@ interface TimelineDiffStore {
   jobId: string | null
   sourceFingerprint: string | null
   frameTable: TimelineDiffFrameScore[]
+  overview: Record<number, TimelineDiffFrameScore>
   comparedRanges: IndexRange[]
   frames: TimelineDiffFrameScore[]
   segments: TimelineDiffSegment[]
@@ -59,6 +60,7 @@ interface TimelineDiffStore {
   setAreaThreshold: (threshold: number) => void
   beginAnalysis: (jobId: string, sourceFingerprint: string) => void
   resumeAnalysis: (jobId: string) => void
+  receiveOverview: (jobId: string, index: number, frame: TimelineDiffFrameScore) => void
   receiveFrames: (
     jobId: string,
     range: TimelineDiffRange,
@@ -188,6 +190,7 @@ function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffRes
           jobId: null,
           sourceFingerprint: null,
           frameTable: [],
+          overview: {},
           comparedRanges: [],
           frames: [],
           segments: [],
@@ -214,6 +217,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   jobId: null,
   sourceFingerprint: null,
   frameTable: [],
+  overview: {},
   comparedRanges: [],
   frames: [],
   segments: [],
@@ -247,6 +251,12 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         colorThreshold,
         thumbnails: emptyThumbnails,
         frameTable,
+        overview: Object.fromEntries(
+          Object.entries(state.overview).map(([index, frame]) => [
+            index,
+            timelineDiffScoreAtThreshold(frame, colorThreshold),
+          ]),
+        ),
         frames: frameTable.flat(),
         segments: buildSegments(frameTable, state.comparedRanges, state.areaThreshold),
       }
@@ -275,6 +285,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       jobId,
       sourceFingerprint,
       frameTable: [],
+      overview: {},
       comparedRanges: [],
       frames: [],
       segments: [],
@@ -294,6 +305,18 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       previewPriorityUntil: 0,
       workerTimes: {},
     }),
+
+  receiveOverview: (jobId, index, frame) =>
+    set((state) =>
+      state.jobId === jobId && state.status === 'analyzing'
+        ? {
+            overview: {
+              ...state.overview,
+              [index]: timelineDiffScoreAtThreshold(frame, state.colorThreshold),
+            },
+          }
+        : state,
+    ),
 
   receiveFrames: (jobId, { startIndex, frames: batch, thumbnails }, totalFrames, worker = 0) =>
     set((state) => {
@@ -337,7 +360,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   requestCancellation: (jobId) =>
     set((state) =>
       state.jobId === jobId && state.status === 'analyzing'
-        ? { status: 'cancelling', message: 'Stopping analysis…' }
+        ? { status: 'cancelling', message: 'Stopping analysis…', overview: {} }
         : state,
     ),
 
@@ -357,6 +380,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         canResume,
         message: message ?? null,
         jobId: null,
+        overview: {},
         workerTimes: {},
         progress: status === 'complete' ? 100 : state.progress,
         elapsedSeconds: status === 'complete' ? (performance.now() - state.startedAt) / 1000 : null,
@@ -378,6 +402,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         jobId: null,
         sourceFingerprint: null,
         frameTable: [],
+        overview: {},
         comparedRanges: [],
         frames: [],
         segments: [],
@@ -399,6 +424,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       )
       return {
         ...result,
+        overview: {},
         thumbnails: emptyThumbnails,
         frameTable,
         frames: frameTable.flat(),

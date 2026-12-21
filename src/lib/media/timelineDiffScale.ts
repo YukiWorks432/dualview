@@ -1,4 +1,9 @@
-import { VideoSampleSink, type CanvasSink, type InputVideoTrack } from 'mediabunny'
+import {
+  VideoSampleSink,
+  type CanvasSink,
+  type InputVideoTrack,
+  type VideoSample,
+} from 'mediabunny'
 
 import type { TimelineDiffProfile } from './timelineDiffParallel'
 
@@ -28,6 +33,7 @@ export function createUhdScaler(
     track: InputVideoTrack,
     fallback: CanvasSink,
     y = 0,
+    sparse = false,
   ): Pick<CanvasSink, 'canvases' | 'getCanvas'> => {
     const out =
       packed ?? new OffscreenCanvas(640, 360).getContext('2d', { alpha: false, willReadFrequently })
@@ -37,8 +43,46 @@ export function createUhdScaler(
     out.globalCompositeOperation = packed ? 'source-over' : 'copy'
     const samples = new VideoSampleSink(track)
     let disabled = false
+    const draw = (frame: VideoSample) => {
+      try {
+        if (
+          frame.rotation ||
+          frame.flip ||
+          frame.codedWidth !== 3840 ||
+          frame.codedHeight !== 2160 ||
+          frame.squarePixelWidth !== 3840 ||
+          frame.squarePixelHeight !== 2160
+        ) {
+          disabled = true
+          return
+        }
+        const scaleStart = profile ? performance.now() : 0
+        large.clearRect(0, 0, 2560, 1440)
+        frame.drawWithFit(large, { fit: 'contain' })
+        half.drawImage(large.canvas, 0, 0, 2560, 1440, 0, 0, 1280, 720)
+        out.drawImage(half.canvas, 0, 0, 1280, 720, 0, y + packedOffset, 640, 360)
+        if (large.isContextLost() || half.isContextLost() || out.isContextLost()) {
+          disabled = true
+          return
+        }
+        if (profile) {
+          profile.scaleMs += performance.now() - scaleStart
+          profile.scaledFrames++
+        }
+        return { canvas: out.canvas, timestamp: frame.timestamp, duration: frame.duration }
+      } finally {
+        frame.close()
+      }
+    }
     return {
-      getCanvas: (time, options) => fallback.getCanvas(time, options),
+      async getCanvas(time, options) {
+        if (!disabled && sparse) {
+          const frame = await samples.getSample(time, options)
+          const result = frame ? draw(frame) : undefined
+          if (result) return result
+        }
+        return fallback.getCanvas(time, options)
+      },
       async *canvases(start, end) {
         if (disabled) {
           yield* fallback.canvases(start, end)
@@ -46,37 +90,9 @@ export function createUhdScaler(
         }
         try {
           for await (const frame of samples.samples(start, end)) {
-            const { timestamp, duration } = frame
-            try {
-              if (
-                frame.rotation ||
-                frame.flip ||
-                frame.codedWidth !== 3840 ||
-                frame.codedHeight !== 2160 ||
-                frame.squarePixelWidth !== 3840 ||
-                frame.squarePixelHeight !== 2160
-              ) {
-                // このフレームは呼び出し元が時刻指定で取り直す。
-                disabled = true
-                return
-              }
-              const scaleStart = profile ? performance.now() : 0
-              large.clearRect(0, 0, 2560, 1440)
-              frame.drawWithFit(large, { fit: 'contain' })
-              half.drawImage(large.canvas, 0, 0, 2560, 1440, 0, 0, 1280, 720)
-              out.drawImage(half.canvas, 0, 0, 1280, 720, 0, y + packedOffset, 640, 360)
-              if (large.isContextLost() || half.isContextLost() || out.isContextLost()) {
-                disabled = true
-                return
-              }
-              if (profile) {
-                profile.scaleMs += performance.now() - scaleStart
-                profile.scaledFrames++
-              }
-            } finally {
-              frame.close()
-            }
-            yield { canvas: out.canvas, timestamp, duration }
+            const result = draw(frame)
+            if (!result) return
+            yield result
           }
         } catch (error) {
           disabled = true

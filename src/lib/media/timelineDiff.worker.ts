@@ -5,17 +5,18 @@ import { ensureProResDecoder } from './prores'
 import { calculateMediaTime, findActiveClip } from './timeline'
 import {
   collectTimelineDiffEventTimes,
-  findFrameAtMediaTime,
   timelineDiffHistogramRate,
   type FrameTiming,
   type TimelineDiffFrameScore,
 } from './timelineDiff'
 import {
   createTimelineFrameReader,
+  getFrameRequest,
   hasDistinctTimestamps,
   type FrameRequest,
 } from './timelineDiffFrameReader'
 import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
+import { selectTimelineDiffOverview } from './timelineDiffOverview'
 import {
   planTimelineDiff,
   findTimelineDiffPriorityRange,
@@ -136,8 +137,14 @@ function post(message: TimelineDiffWorkerResponse): void {
   self.postMessage(message)
 }
 
-async function openVideoInput(source: TimelineDiffSource): Promise<OpenVideoInput> {
+async function openVideoInput(
+  source: TimelineDiffSource,
+  signal?: AbortSignal,
+): Promise<OpenVideoInput> {
+  signal?.throwIfAborted()
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(source.file) })
+  const dispose = () => input.dispose()
+  signal?.addEventListener('abort', dispose, { once: true })
   try {
     if (!(await input.canRead())) throw new UnsupportedMediaError('Unsupported video container')
 
@@ -149,10 +156,13 @@ async function openVideoInput(source: TimelineDiffSource): Promise<OpenVideoInpu
       throw new UnsupportedMediaError('This browser cannot decode the video for analysis')
     }
 
+    signal?.throwIfAborted()
     return { input, track }
   } catch (error) {
-    input.dispose()
+    dispose()
     throw error
+  } finally {
+    signal?.removeEventListener('abort', dispose)
   }
 }
 
@@ -180,6 +190,7 @@ async function readSourceMetadata(
   source: TimelineDiffSource,
   jobId: string,
   collectKeys: boolean,
+  collectOverview: boolean,
 ): Promise<SourceMetadata> {
   const { input, track } = await openVideoInput(source)
   try {
@@ -196,17 +207,24 @@ async function readSourceMetadata(
     const codec = await track.getCodec()
     const avcKeyTimes =
       collectKeys && !source.hasAlpha && codec === 'avc' ? new Set<number>() : undefined
+    const overviewDecodeCosts = collectOverview ? new Map<number, number>() : undefined
+    let decodeCost = Infinity
 
     for await (const packet of packetSink.packets(undefined, undefined, { metadataOnly: true })) {
       assertNotCancelled(jobId)
       hasDeltaFrames ||= packet.type === 'delta'
       if (packet.type === 'key') avcKeyTimes?.add(packet.timestamp)
+      if (overviewDecodeCosts) {
+        decodeCost = packet.type === 'key' ? 0 : decodeCost + 1
+        if (Number.isFinite(decodeCost)) overviewDecodeCosts.set(packet.timestamp, decodeCost)
+      }
       packets.push({ timestamp: packet.timestamp, duration: packet.duration })
     }
 
     packets.sort((a, b) => a.timestamp - b.timestamp)
     return {
       avcKeyTimes,
+      overviewDecodeCosts,
       frames: normalizeFrameTimings(packets, trackEnd),
       displayWidth,
       displayHeight,
@@ -224,6 +242,7 @@ async function scanSources(
   sources: TimelineDiffSource[],
   jobId: string,
   collectKeys: boolean,
+  collectOverview: boolean,
 ): Promise<Map<string, SourceMetadata>> {
   const result = new Map<string, SourceMetadata>()
   for (const source of sources) {
@@ -240,7 +259,7 @@ async function scanSources(
     }
 
     try {
-      result.set(source.id, await readSourceMetadata(source, jobId, collectKeys))
+      result.set(source.id, await readSourceMetadata(source, jobId, collectKeys, collectOverview))
     } catch (error) {
       if (error instanceof CancelledAnalysisError) throw error
       result.set(source.id, {
@@ -302,16 +321,21 @@ async function createPairWorkspace(
   request: TimelineDiffRequest,
   aligned: boolean,
   profile?: TimelineDiffProfile,
+  overviewLimit?: AbortSignal,
 ): Promise<PairWorkspace> {
   const size = getComparisonSize(metadataA, metadataB, request.resolution)
   const readback = request.readback ?? 'packed'
-  const openedA = await openVideoInput(sourceA)
+  const openedA = await openVideoInput(sourceA, overviewLimit)
+  const disposeA = () => openedA.input.dispose()
+  overviewLimit?.addEventListener('abort', disposeA, { once: true })
   let openedB: OpenVideoInput
   try {
-    openedB = await openVideoInput(sourceB)
+    openedB = await openVideoInput(sourceB, overviewLimit)
   } catch (error) {
-    openedA.input.dispose()
+    disposeA()
     throw error
+  } finally {
+    overviewLimit?.removeEventListener('abort', disposeA)
   }
 
   try {
@@ -363,6 +387,7 @@ async function createPairWorkspace(
         scale,
         0,
         profile,
+        Boolean(overviewLimit),
       ),
       b: createFrameReader(
         openedB,
@@ -373,6 +398,7 @@ async function createPairWorkspace(
         scale,
         packed ? size.height : 0,
         profile,
+        Boolean(overviewLimit),
       ),
       readback: aligned && scale ? readback : 'individual',
       packed,
@@ -406,13 +432,18 @@ function createFrameReader(
   scale: ReturnType<typeof createUhdScaler>,
   y: number,
   profile?: TimelineDiffProfile,
+  sparse = false,
 ): FrameReader {
   const sink = new CanvasSink(track, { ...size, fit: 'contain', alpha: hasAlpha, poolSize: 1 })
-  const sequentialEnd = orderedRead && !clip.reverse ? clip.outPoint : undefined
+  const sequentialEnd = orderedRead && !clip.reverse && !sparse ? clip.outPoint : undefined
   return {
     input,
     track,
-    pixels: createTimelineFrameReader(scale ? scale(track, sink, y) : sink, sequentialEnd, profile),
+    pixels: createTimelineFrameReader(
+      scale ? scale(track, sink, y, sparse) : sink,
+      sequentialEnd,
+      profile,
+    ),
   }
 }
 
@@ -433,17 +464,6 @@ async function canStartTail(
       ? keys.every((key) => key?.timestamp === timestamp)
       : keys.some((key) => key?.timestamp === timestamp))
   )
-}
-
-function getFrameRequest(
-  clip: TimelineClip,
-  frames: readonly FrameTiming[],
-  sampleTime: number,
-): FrameRequest | null {
-  const time = calculateMediaTime(sampleTime, clip)
-  if (time === null) return null
-  const timing = findFrameAtMediaTime(frames, time)
-  return timing ? { time, timing } : null
 }
 
 function makeScore(
@@ -638,6 +658,8 @@ async function analyze(
   const mediaIds = new Set([...request.clipsA, ...request.clipsB].map((clip) => clip.mediaId))
   let workspace: PairWorkspace | null = null
   const resume = message.type === 'analyze' ? message.resume : undefined
+  const useOverview = message.type === 'analyze' && !resume && request.overview !== false
+  let overviewMs: number | undefined
   let resumable = !!resume
   let tailFrames = 0
   let priorityStartIndex: number | undefined
@@ -695,10 +717,11 @@ async function analyze(
     a: Uint8ClampedArray,
     b: Uint8ClampedArray,
     opaque: boolean,
+    overview = false,
   ) {
-    const start = profile ? performance.now() : 0
+    const start = profile && !overview ? performance.now() : 0
     const histogram = calculateTimelineDiffHistogram(a, b, opaque)
-    if (profile) profile.compareMs += performance.now() - start
+    if (profile && !overview) profile.compareMs += performance.now() - start
     const score = makeScore(
       eventTimes[index],
       eventTimes[index + 1],
@@ -709,6 +732,7 @@ async function analyze(
       timelineDiffHistogramRate(histogram, request.colorThreshold),
     )
     score.histogram = histogram
+    if (overview) return score
     const threshold = request.thumbnailAreaThreshold
     if (threshold !== undefined) {
       const rate = score.differenceRate ?? 0
@@ -822,6 +846,76 @@ async function analyze(
     await Promise.allSettled([a.pixels.close(), b.pixels.close()])
   }
 
+  async function runOverview(metadata: Map<string, SourceMetadata>, aligned: boolean) {
+    const started = performance.now()
+    // 60秒の素材で約0.6秒を配分し、長尺でも700msで本解析へ移る。
+    const budget = Math.min(700, Math.max(120, request.duration * 10))
+    const limit = AbortSignal.any([signal, AbortSignal.timeout(budget)])
+    let pair: PairWorkspace | null = null
+    const shouldStop = () => {
+      const now = performance.now()
+      return limit.aborted || now - started >= budget || playing || now < previewUntil
+    }
+    const dispose = () => {
+      if (!pair) return
+      pair.a.input.dispose()
+      pair.b.input.dispose()
+      pair = null
+    }
+    async function compareSamples() {
+      const candidates = selectTimelineDiffOverview(
+        request.clipsA,
+        request.clipsB,
+        metadata,
+        eventTimes,
+      )
+      for (const { index, clipA, clipB, a, b } of candidates) {
+        if (shouldStop()) break
+        if (pair?.clipA !== clipA || pair.clipB !== clipB) {
+          dispose()
+          pair = await createPairWorkspace(
+            clipA,
+            clipB,
+            sources.get(clipA.mediaId)!,
+            sources.get(clipB.mediaId)!,
+            metadata.get(clipA.mediaId)!,
+            metadata.get(clipB.mediaId)!,
+            { ...request, readbackBatchSize: 1 },
+            aligned,
+            undefined,
+            limit,
+          )
+          if (shouldStop()) break
+        }
+        const [left, right] = await readPair(pair, a, b)
+        if (shouldStop()) break
+        const frame = compareScore(
+          index,
+          pair,
+          left.data,
+          right.data,
+          left.opaque && right.opaque,
+          true,
+        )
+        if (!shouldStop()) post({ type: 'overview', jobId, index, frame })
+      }
+    }
+    await new Promise<void>((resolve) => {
+      const stop = () => resolve()
+      limit.addEventListener('abort', stop, { once: true })
+      void compareSamples()
+        .catch(() => {
+          // 概観の取得に失敗しても、既存の全フレーム解析で確認する。
+        })
+        .finally(() => {
+          limit.removeEventListener('abort', stop)
+          stop()
+        })
+    })
+    dispose()
+    return performance.now() - started
+  }
+
   try {
     if (typeof OffscreenCanvas === 'undefined') {
       throw new UnsupportedMediaError('OffscreenCanvas is not supported in this browser')
@@ -848,7 +942,7 @@ async function analyze(
     const metadataByMediaId =
       message.type === 'tail'
         ? message.metadata
-        : await scanSources(scanList, jobId, request.resolution === 'standard')
+        : await scanSources(scanList, jobId, request.resolution === 'standard', useOverview)
     eventTimes =
       message.type === 'tail'
         ? message.eventTimes
@@ -881,6 +975,11 @@ async function analyze(
     }
     const endIndex = message.type === 'tail' ? (message.endIndex ?? totalFrames) : totalFrames
     if (profile) profile.metadataMs = performance.now() - metadataStart
+    if (useOverview && totalFrames > 0) {
+      overviewMs = await runOverview(metadataByMediaId, plan !== null)
+      for (const metadata of metadataByMediaId.values()) delete metadata.overviewDecodeCosts
+      assertNotCancelled(jobId)
+    }
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
     let split = plan?.split ?? null
     const secondSplit = resume ? undefined : plan?.secondSplit
@@ -1271,6 +1370,7 @@ async function analyze(
       type: 'finished',
       jobId,
       status: 'complete',
+      overviewMs,
       splitIndex: split ?? undefined,
       priorityStartIndex,
       secondSplitIndex: secondSplit,

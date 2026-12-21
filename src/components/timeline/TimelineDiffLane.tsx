@@ -81,12 +81,14 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
   const releasedPointer = useRef<ReturnType<typeof pointerPosition> | null>(null)
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
-  const [pointer, setPointer] = useState<{ x: number; width: number; pixels: number } | null>(null)
+  const [pointer, setPointer] = useState<ReturnType<typeof pointerPosition> | null>(null)
   const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
   const sourceFingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const status = useTimelineDiffStore((state) => state.status)
   const frames = useTimelineDiffStore((state) => state.frames)
+  const frameTable = useTimelineDiffStore((state) => state.frameTable)
+  const overview = useTimelineDiffStore((state) => state.overview)
   const segments = useTimelineDiffStore((state) => state.segments)
   const workerTimes = useTimelineDiffStore((state) => state.workerTimes)
 
@@ -125,23 +127,32 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
     return peak && strongest < 4 ? { time: peak.sampleTime, frame: peak } : { time, frame }
   }
 
+  const pendingOverview = Object.entries(overview).filter(([index]) => !frameTable[Number(index)])
   const hovered = pointer ? targetAt(pointer) : null
+  const hoveredOverview =
+    pointer && pointer.y <= 6
+      ? pendingOverview.find(
+          ([, frame]) => Math.abs(frame.sampleTime * pixelsPerSecond - pointer.x) <= 2,
+        )?.[1]
+      : undefined
   const hoveredFrame = hovered?.frame
   const hoveredSegment = hovered ? findTimelineDiffSegmentAtTime(segments, hovered.time) : null
 
-  const hoverTitle = hoveredFrame
-    ? [
-        `${hoveredFrame.startTime.toFixed(3)}–${hoveredFrame.endTime.toFixed(3)}s`,
-        hoveredFrame.status === 'compared'
-          ? `Frame difference: ${((hoveredFrame.differenceRate ?? 0) * 100).toFixed(2)}%`
-          : `${hoveredFrame.status}: ${hoveredFrame.reason ?? 'Frame unavailable'}`,
-        hoveredSegment
-          ? `Highlight peak: ${(hoveredSegment.maxDifferenceRate * 100).toFixed(2)}% at ${hoveredSegment.maxDifferenceTime.toFixed(3)}s`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : 'Hover for frame interval details. Click to seek.'
+  const hoverTitle = hoveredOverview
+    ? `Overview sample at ${hoveredOverview.sampleTime.toFixed(3)}s · ${((hoveredOverview.differenceRate ?? 0) * 100).toFixed(2)}% differing area`
+    : hoveredFrame
+      ? [
+          `${hoveredFrame.startTime.toFixed(3)}–${hoveredFrame.endTime.toFixed(3)}s`,
+          hoveredFrame.status === 'compared'
+            ? `Frame difference: ${((hoveredFrame.differenceRate ?? 0) * 100).toFixed(2)}%`
+            : `${hoveredFrame.status}: ${hoveredFrame.reason ?? 'Frame unavailable'}`,
+          hoveredSegment
+            ? `Highlight peak: ${(hoveredSegment.maxDifferenceRate * 100).toFixed(2)}% at ${hoveredSegment.maxDifferenceTime.toFixed(3)}s`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : 'Hover for frame interval details. Click to seek.'
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -286,6 +297,19 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         aria-label="Read-only A/B difference lane. Click to seek the shared timeline."
         title={hoverTitle}
       />
+      {pendingOverview.map(([index, frame]) => {
+        const likely = isHighlighted(frame, areaThreshold)
+        return (
+          <div
+            key={index}
+            data-overview-sample={frame.sampleTime}
+            data-overview-likely={likely}
+            className={`pointer-events-none absolute top-0 h-1.5 w-0.5 -translate-x-1/2 ${likely ? 'bg-amber-300' : 'bg-slate-400'}`}
+            style={{ left: frame.sampleTime * pixelsPerSecond }}
+            aria-hidden="true"
+          />
+        )
+      })}
       {status === 'analyzing' &&
         Object.entries(workerTimes).map(([worker, time]) => (
           <div
@@ -306,7 +330,12 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
 
 function pointerPosition(event: React.MouseEvent<HTMLCanvasElement>) {
   const rect = event.currentTarget.getBoundingClientRect()
-  return { x: event.clientX - rect.left, width: rect.width, pixels: event.currentTarget.width }
+  return {
+    x: event.clientX - rect.left,
+    y: event.clientY - rect.top,
+    width: rect.width,
+    pixels: event.currentTarget.width,
+  }
 }
 
 function isHighlighted(frame: TimelineDiffFrameScore, threshold: number) {

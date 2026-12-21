@@ -25,6 +25,47 @@ async function waitForAnalysisProgress(page: import('@playwright/test').Page) {
   )
 }
 
+test('cancels from the overview without counting samples as inspected intervals', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const sample = document.querySelector('[data-overview-sample]')
+      const actions = document.querySelector('[aria-label="Analysis actions"]')
+      const cancel = actions?.querySelector<HTMLButtonElement>('[title="Cancel A/B analysis"]')
+      if (!sample || !cancel || !actions?.textContent?.includes('Scanned 0%')) return
+      observer.disconnect()
+      document.documentElement.dataset.cancelledFromOverview = 'true'
+      cancel.click()
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  })
+  await page.goto('/')
+  const canDecodeAvc = await page.evaluate(
+    async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.64000a' })).supported,
+  )
+  test.skip(!canDecodeAvc, 'This Chromium build does not support H.264 decoding.')
+  await uploadToTrack(page, 'Media A', 'split-early-a.mp4')
+  await uploadToTrack(page, 'Media B', 'split-b.mp4')
+
+  const actions = page.getByRole('group', { name: 'Analysis actions' })
+  await expect(page.locator('html')).toHaveAttribute('data-cancelled-from-overview', 'true')
+  await expect(actions).toContainText('Partial results')
+  await expect(actions).toContainText('Scanned 0%')
+  expect(
+    await page.evaluate(async () => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      return useTimelineDiffStore.getState().completedFrames
+    }),
+  ).toBe(0)
+  await expect(actions.getByRole('button', { name: 'Resume' })).toHaveCount(0)
+  await expect(page.locator('[data-overview-sample]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Previous highlighted interval' })).toBeInViewport({
+    ratio: 1,
+  })
+  await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
+})
+
 async function sampleFrameDifferenceRates(
   lane: import('@playwright/test').Locator,
   duration: number,
@@ -250,15 +291,13 @@ for (const mode of ['initial playhead', 'seek', 'loop'] as const) {
           `
           super(URL.createObjectURL(new Blob([script], { type: 'text/javascript' })), options)
           if (mode === 'initial playhead') return
-          this.addEventListener(
-            'message',
-            ({ data }) => {
-              if (data.type !== 'progress') return
-              if (mode === 'seek') usePlaybackStore.getState().seek(targetTime)
-              else useTimelineStore.setState({ loopRegion: { inPoint: targetTime, outPoint: 22 } })
-            },
-            { once: true },
-          )
+          const prioritize = ({ data }: MessageEvent) => {
+            if (data.type !== 'progress') return
+            this.removeEventListener('message', prioritize)
+            if (mode === 'seek') usePlaybackStore.getState().seek(targetTime)
+            else useTimelineStore.setState({ loopRegion: { inPoint: targetTime, outPoint: 22 } })
+          }
+          this.addEventListener('message', prioritize)
         }
       }
     }, mode)

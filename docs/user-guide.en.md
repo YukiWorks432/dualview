@@ -112,6 +112,15 @@ Parallel processing uses more memory. If the device or keyframes are unsuitable,
 proceeds sequentially. The difference lane shows intervals as soon as they are compared.
 Click a highlight or use the previous/next controls to inspect it.
 `Scanned` shows the percentage of intervals processed, and `found` counts the highlighted ranges.
+
+At the start of analysis, a brief overview compares a sample of frames. Gray marks at the top of
+the difference lane show sampled positions. Yellow marks show samples above the difference area
+threshold. Hover over a mark for its time and differing area. `Overview` counts likely differences
+still awaiting full comparison. If most samples show differences, check alignment, color, and timing.
+
+Overview samples do not count toward `Scanned` or `found` and are skipped by difference navigation.
+As full comparison reaches each interval, its result replaces the overview mark. The full comparison
+can find single-frame differences that the overview misses. Canceling analysis clears the overview.
 Hatching marks unscanned areas. Highlights stop at these gaps. Thin vertical lines mark worker
 positions. An estimated time remaining appears when scanning reaches a steady pace. The estimate
 is hidden while ProRes preview takes priority. On completion, the display shows elapsed time and
