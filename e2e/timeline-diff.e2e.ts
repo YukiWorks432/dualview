@@ -14,24 +14,15 @@ async function uploadToTrack(
 }
 
 async function waitForAnalysisProgress(page: import('@playwright/test').Page) {
-  const status = page
-    .getByRole('group', { name: 'Analysis actions' })
-    .filter({ has: page.getByText('Analyzing', { exact: true }) })
-    .getByText(/^Scanned \d{1,2}%/)
-  await expect
-    .poll(
-      async () => {
-        const text = await status.textContent()
-        const match = /Scanned (\d+)%/.exec(text ?? '')
-        return match ? Number(match[1]) : -1
-      },
-      { timeout: 30_000, intervals: [100, 250, 500] },
-    )
-    .toBeGreaterThanOrEqual(5)
-  const text = await status.textContent()
-  const progress = Number(/Scanned (\d+)%/.exec(text ?? '')?.[1] ?? -1)
-  expect(progress).toBeLessThan(100)
-  return progress
+  // 完了直前の短い進捗表示も、ブラウザーの描画フレームごとに確認する。
+  await page.waitForFunction(
+    () => {
+      const status = document.querySelector('[aria-label="Analysis actions"]')?.textContent ?? ''
+      return status.includes('Analyzing') && /Scanned (?:[5-9]|[1-9]\d)%/.test(status)
+    },
+    undefined,
+    { timeout: 30_000 },
+  )
 }
 
 async function sampleFrameDifferenceRates(
