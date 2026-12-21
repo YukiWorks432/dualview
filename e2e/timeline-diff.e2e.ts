@@ -77,6 +77,78 @@ async function sampleFrameDifferenceRates(
   })
 }
 
+test('ProRes analysis preserves every interval when playback priority ends', async ({ page }) => {
+  await page.route('**/prores.html', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      headers: {
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+      },
+      body: '<input type="file">',
+    }),
+  )
+  await page.goto('/prores.html')
+  await page
+    .locator('input')
+    .setInputFiles(path.join(process.cwd(), 'e2e', 'fixtures', 'playback-colors.mov'))
+  const result = await page.evaluate(async () => {
+    const file = document.querySelector('input')!.files![0]
+    const sources = ['a', 'b'].map((id) => ({ id, file, type: 'video', hasAlpha: false }))
+    const [a, b] = sources.map(({ id }, i) => ({
+      id,
+      mediaId: id,
+      trackId: id,
+      startTime: 0,
+      endTime: 3,
+      inPoint: i,
+      outPoint: i + 3,
+    }))
+    const worker = new Worker('/src/lib/media/timelineDiff.worker.ts', { type: 'module' })
+    const jobId = 'prores'
+    const rates: number[] = []
+    let duringPlayback = 0
+    try {
+      return await new Promise<{ rates: number[]; duringPlayback: number }>((resolve, reject) => {
+        worker.onerror = (e) => reject(new Error(e.message))
+        worker.onmessage = ({ data }) => {
+          if (data.type === 'progress') {
+            for (const frame of data.frames) rates.push(frame.differenceRate)
+            if (!duringPlayback) {
+              duringPlayback = rates.length
+              worker.postMessage({ type: 'previewActivity', jobId, playing: false })
+            }
+          }
+          if (data.type === 'finished') {
+            if (data.status !== 'complete') reject(new Error(data.message))
+            else resolve({ rates, duringPlayback })
+          }
+        }
+        worker.postMessage({
+          type: 'analyze',
+          jobId,
+          input: {
+            sources,
+            clipsA: [a],
+            clipsB: [b],
+            duration: 3,
+            parallel: false,
+            resolution: 'standard',
+            colorThreshold: 0.1,
+          },
+        })
+        worker.postMessage({ type: 'previewActivity', jobId, playing: true })
+      })
+    } finally {
+      worker.terminate()
+    }
+  })
+  // Red changes to blue at 2 s. B starts one second ahead of A.
+  expect(result.duringPlayback).toBeGreaterThan(0)
+  expect(result.duringPlayback).toBeLessThan(30)
+  expect(result.rates).toEqual([...Array(10).fill(0), ...Array(10).fill(1), ...Array(10).fill(0)])
+})
+
 test('compares uploaded A/B video frames without moving the shared playhead during analysis', async ({
   page,
 }) => {

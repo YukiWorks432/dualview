@@ -20,11 +20,62 @@ export function useProResClipSync(
     let disposed = false
     let input: Input | null = null
     let sink: CanvasSink | null = null
+    let sequence: ReturnType<CanvasSink['canvases']> | undefined
+    let lastFrame: Awaited<ReturnType<CanvasSink['getCanvas']>> = null
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    const canReadAhead =
+      !clip.reverse &&
+      !media.variableFrameRate &&
+      media.frameRate &&
+      media.width &&
+      media.height &&
+      media.width * media.height <= 4096 * 2160
     let rendering = false
     let queuedRequest: { timelineTime: number; generation: number; onFrameGrid: boolean } | null =
       null
     const requestGate = new LatestRequestGate()
     let requestGeneration = requestGate.begin()
+
+    const releaseSequence = () => {
+      clearTimeout(idleTimer)
+      const current = sequence
+      sequence = undefined
+      lastFrame = null
+      void current?.return().catch(() => {})
+    }
+
+    const readFrame = async (source: CanvasSink, time: number) => {
+      if (!canReadAhead) return source.getCanvas(time)
+      clearTimeout(idleTimer)
+      // 大きなシークを先頭から追いかけず、近いコマだけ順に取り出す。
+      if (
+        lastFrame &&
+        (time < lastFrame.timestamp - 1e-10 || time >= lastFrame.timestamp + 5 * lastFrame.duration)
+      ) {
+        releaseSequence()
+      }
+      try {
+        for (let i = 0; i <= 5; i++) {
+          if (
+            lastFrame &&
+            time >= lastFrame.timestamp - 1e-10 &&
+            time < lastFrame.timestamp + lastFrame.duration - 1e-10
+          ) {
+            return lastFrame
+          }
+          if (i === 5 || disposed) break
+          sequence ??= source.canvases(time, clip.outPoint)
+          const next = await sequence.next()
+          if (disposed) return null
+          if (next.done || next.value.timestamp > time + 1e-10) break
+          lastFrame = next.value
+        }
+      } catch {
+        // 連続取得に失敗した場合も、指定時刻の単発取得を試す。
+      }
+      releaseSequence()
+      return disposed ? null : source.getCanvas(time)
+    }
 
     const clearFrame = () => {
       const canvas = canvasRef.current
@@ -57,6 +108,7 @@ export function useProResClipSync(
 
           const mediaTime = calculateMediaTime(request.timelineTime, clip)
           if (mediaTime === null) {
+            releaseSequence()
             clearFrame()
             continue
           }
@@ -70,8 +122,15 @@ export function useProResClipSync(
                 media.firstFrameTime,
               )
             : mediaTime
-          const frame = await sink.getCanvas(requestedMediaTime)
-          if (disposed || !frame || !requestGate.isCurrent(request.generation)) continue
+          const frame = await readFrame(sink, requestedMediaTime)
+          if (!disposed && sequence && !usePlaybackStore.getState().isPlaying) {
+            idleTimer = setTimeout(releaseSequence, 1000)
+          }
+          if (!requestGate.isCurrent(request.generation)) {
+            releaseSequence()
+            continue
+          }
+          if (disposed || !frame) continue
 
           const frameStart = frame.timestamp
           const frameEnd = frame.timestamp + frame.duration
@@ -199,6 +258,7 @@ export function useProResClipSync(
     return () => {
       disposed = true
       requestGate.invalidate()
+      releaseSequence()
       queuedRequest = null
       unsubscribe()
       input?.dispose()
