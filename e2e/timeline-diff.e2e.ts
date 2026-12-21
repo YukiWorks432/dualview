@@ -355,10 +355,29 @@ test('shows peak thumbnails before analysis completes, seeks and clears them on 
     ])
 
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.getByRole('slider', { name: 'Pixel difference threshold' }).press('ArrowRight')
-  await trigger.click()
-  await expect.poll(tones).toEqual(['black', 'white', 'white'])
-  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    const requests = new Set<string>()
+    Reflect.set(window, 'thumbnailRequests', requests)
+    const postMessage = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message, options) {
+      if (message.type === 'thumbnails') {
+        requests.add(JSON.stringify([message.input.colorThreshold, message.sampleTimes]))
+      }
+      if (message.type === 'analyze') requests.add('full analysis')
+      postMessage.call(this, message, options ?? [])
+    }
+  })
+  const pixelThreshold = page.getByRole('slider', { name: 'Pixel difference threshold' })
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    await pixelThreshold.press(key)
+    await trigger.click()
+    await expect.poll(tones).toEqual(['black', 'white', 'white'])
+    await page.keyboard.press('Escape')
+  }
+  expect(await page.evaluate(() => [...Reflect.get(window, 'thumbnailRequests')])).toEqual([
+    '[0.11,[0.375]]',
+    '[0.1,[0.375]]',
+  ])
   await page.locator('[data-clip]').nth(1).click({ button: 'right' })
   await page.getByText('Replace Media', { exact: true }).hover()
   await page.getByRole('button', { name: 'difference-a.webm', exact: true }).click()

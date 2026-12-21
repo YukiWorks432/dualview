@@ -642,7 +642,7 @@ async function analyze(
   let peakRate = 0
   const pendingThumbnails = new Map<
     number,
-    { sampleTime: number; pixels: ReturnType<typeof sampleTimelineDiffThumbnail> }
+    { index: number; pixels: ReturnType<typeof sampleTimelineDiffThumbnail> }
   >()
   const shouldFlushProgress = (pendingFrames = 0) =>
     batch.length + pendingFrames >= 1024 ||
@@ -653,9 +653,10 @@ async function analyze(
     if (batch.length === 0) return
     const entries: TimelineDiffThumbnail[] = []
     for (const [key, candidate] of pendingThumbnails) {
-      if (candidate.sampleTime >= batch[batch.length - 1].endTime) continue
+      const frame = batch[candidate.index - batchStart]
+      if (!frame) continue
       pendingThumbnails.delete(key)
-      const thumbnail = await encodeTimelineDiffThumbnail(candidate.sampleTime, candidate.pixels)
+      const thumbnail = await encodeTimelineDiffThumbnail(frame.sampleTime, candidate.pixels)
       if (thumbnail) entries.push(thumbnail)
     }
     post({
@@ -704,14 +705,14 @@ async function analyze(
           previousCompared.clipAId !== score.clipAId ||
           previousCompared.clipBId !== score.clipBId
         ) {
-          runStart = score.startTime
+          runStart = index
           peakRate = 0
         }
         if (rate > peakRate) {
           peakRate = rate
           try {
             pendingThumbnails.set(runStart, {
-              sampleTime: score.sampleTime,
+              index,
               pixels: sampleTimelineDiffThumbnail(a, b, pair, request.colorThreshold, opaque),
             })
           } catch {
