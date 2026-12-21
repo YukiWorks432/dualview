@@ -26,6 +26,8 @@ test('compares the frames across an AVC split exactly once, including after work
   for (const mode of [
     'serial',
     'parallel',
+    'overview-timeout',
+    'overview-failure',
     'failure',
     'priority-timeout',
     'batch-context-restored',
@@ -93,6 +95,7 @@ test('compares the frames across an AVC split exactly once, including after work
           colorThreshold: 0.1,
           resolution: 'standard',
           parallel: !serial,
+          overview: mode === 'overview-timeout' || mode === 'overview-failure',
           readbackBatchSize: serial ? 1 : 8,
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
           balanceResume: mode === 'resume-balanced',
@@ -150,6 +153,37 @@ test('compares the frames across an AVC split exactly once, including after work
         })
         let tailStopped = false
         let batchFailed = false
+        if (${mode === 'overview-timeout'}) {
+          const timeout = AbortSignal.timeout
+          const decode = VideoDecoder.prototype.decode
+          const flush = VideoDecoder.prototype.flush
+          let blocked
+          let sampling = false
+          AbortSignal.timeout = function (ms) {
+            const signal = timeout.call(this, ms)
+            sampling = true
+            signal.addEventListener('abort', () => { sampling = false }, { once: true })
+            return signal
+          }
+          VideoDecoder.prototype.decode = function (chunk) {
+            if (sampling && !blocked) {
+              blocked = this
+              postMessage({ type: 'overview-interrupted' })
+            }
+            if (this !== blocked) return decode.call(this, chunk)
+          }
+          VideoDecoder.prototype.flush = function () {
+            return this === blocked ? new Promise(() => {}) : flush.call(this)
+          }
+        }
+        if (${mode === 'overview-failure'}) {
+          const read = OffscreenCanvasRenderingContext2D.prototype.getImageData
+          OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
+            OffscreenCanvasRenderingContext2D.prototype.getImageData = read
+            postMessage({ type: 'overview-interrupted' })
+            throw new Error('Overview readback failed')
+          }
+        }
         if (${mode === 'batch-context-restored' || mode === 'batch-read-failure'}) {
           const read = OffscreenCanvasRenderingContext2D.prototype.getImageData
           OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
@@ -209,6 +243,8 @@ test('compares the frames across an AVC split exactly once, including after work
         const frames: TimelineDiffFrameScore[] = []
         let received = 0
         let splits = 0
+        let overviewInterrupted = false
+        let overviewSamples = 0
         let firstTail: TimelineDiffRange | undefined
         let completedBeforeTail: number | undefined
         let finished: Extract<TimelineDiffWorkerResponse, { type: 'finished' }> | undefined
@@ -227,6 +263,8 @@ test('compares the frames across an AVC split exactly once, including after work
               if (data.type === 'ready')
                 worker.postMessage({ type: 'analyze', jobId: 'test', input, resume })
               if (data.type === 'split') splits++
+              if (data.type === 'overview-interrupted') overviewInterrupted = true
+              if (data.type === 'overview') overviewSamples++
               if (data.type === 'progress') {
                 const { range, worker, totalFrames } = data as Extract<
                   TimelineDiffWorkerResponse,
@@ -271,6 +309,8 @@ test('compares the frames across an AVC split exactly once, including after work
             frames: frames.flat(),
             retained: [...retained],
             splits,
+            overviewInterrupted,
+            overviewSamples,
             finished,
             firstTail,
             completedBeforeTail,
@@ -324,9 +364,11 @@ test('compares the frames across an AVC split exactly once, including after work
       'resume-balanced': 50,
       'resume-priority-past-split': 50,
     }
-    expect(result.finished, mode).toMatchObject({
+    expect(result.finished, `${mode}: ${JSON.stringify(result.finished?.fallback)}`).toMatchObject({
       status: 'complete',
-      ...(mode === 'batch-context-restored'
+      ...(mode === 'batch-context-restored' ||
+      mode === 'overview-timeout' ||
+      mode === 'overview-failure'
         ? {}
         : {
             tailFrames: expectedTail[mode as keyof typeof expectedTail] ?? 0,
@@ -354,6 +396,11 @@ test('compares the frames across an AVC split exactly once, including after work
       expect(result.finished?.fallback).toEqual({ reason: 'worker-error', index: 50 })
     if (mode === 'priority-timeout')
       expect(result.finished?.fallback).toEqual({ reason: 'timeout', index: 50 })
+    if (mode === 'overview-timeout' || mode === 'overview-failure') {
+      expect(result.overviewInterrupted).toBe(true)
+      expect(result.overviewSamples).toBe(0)
+      expect(result.finished?.overviewMs).toBeLessThan(1000)
+    }
     if (mode === 'batch-context-restored' || mode === 'batch-read-failure') {
       expect(result.finished?.fallback).toEqual({ reason: 'parent-error', index: 1 })
     }

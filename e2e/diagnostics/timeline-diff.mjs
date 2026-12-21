@@ -148,6 +148,7 @@ try {
       readbackBatchSize,
       retained,
       referenceCount,
+      overview,
     }) => {
       const files = [...document.querySelector('input').files]
       const sources = files.map((file, index) => ({
@@ -169,6 +170,7 @@ try {
       }))
       const input = {
         parallel,
+        overview,
         separateScale,
         profile,
         diagnosticThreeWay,
@@ -248,6 +250,8 @@ try {
         }
         let firstResultMs
         let firstTailHighlightMs
+        let firstOverviewHighlight
+        let overviewSamples = 0
         let priorityResultMs
         let priorityScannedBefore
         worker.onerror = (error) => reject(new Error(error.message))
@@ -255,6 +259,14 @@ try {
           if (data.type === 'ready') {
             start = performance.now()
             worker.postMessage(request)
+          } else if (data.type === 'overview') {
+            overviewSamples++
+            if (!firstOverviewHighlight && data.frame.differenceRate >= 0.02) {
+              firstOverviewHighlight = {
+                ms: performance.now() - start,
+                sampleTime: data.frame.sampleTime,
+              }
+            }
           } else if (data.type === 'progress') {
             if (firstResultMs === undefined) {
               firstResultMs = performance.now() - start
@@ -304,6 +316,9 @@ try {
               ms: performance.now() - start,
               firstResultMs,
               firstTailHighlightMs,
+              firstOverviewHighlight,
+              overviewSamples,
+              overviewMs: data.overviewMs,
               priorityResultMs,
               priorityScannedBefore,
               readback,
@@ -347,6 +362,7 @@ try {
         frames: reference.slice(startIndex, endIndex),
       })),
       referenceCount: reference?.length,
+      overview: process.env.TIMELINE_DIFF_OVERVIEW !== '0',
     },
   )
   const { frames, ...counts } = result

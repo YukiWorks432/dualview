@@ -13,6 +13,7 @@ if (!a || !b || !['on', 'off', 'idle', 'review'].includes(mode)) {
 }
 const known = process.env.TIMELINE_DIFF_KNOWN === '1'
 const workerOptions = {
+  overview: process.env.TIMELINE_DIFF_OVERVIEW !== '0',
   diagnosticThreeWay: process.env.TIMELINE_DIFF_THREE_WAY === '1',
   frequentReadback: process.env.TIMELINE_DIFF_FREQUENT_READBACK === '1',
   profile: process.env.TIMELINE_DIFF_PROFILE === '1',
@@ -41,6 +42,9 @@ try {
       loadStart: null,
       analysisStarted: null,
       firstResult: null,
+      firstHighlight: null,
+      firstOverviewMark: null,
+      firstOverviewHighlight: null,
       finished: null,
       completionVisible: null,
       clipIds: null,
@@ -52,6 +56,18 @@ try {
     })
     const watched = new WeakSet()
     const observe = () => {
+      for (const [field, selector] of [
+        ['firstOverviewMark', '[data-overview-sample]'],
+        ['firstOverviewHighlight', '[data-overview-likely="true"]'],
+      ]) {
+        const marker = document.querySelector(selector)
+        if (state[field] === null && marker?.getClientRects().length) {
+          state[field] = {
+            time: performance.now(),
+            sampleTime: Number(marker.dataset.overviewSample),
+          }
+        }
+      }
       if (state.finished && state.completionVisible === null) {
         const spans = document.querySelectorAll('[data-timeline-panel] span')
         if (
@@ -93,6 +109,9 @@ try {
             }
             frames.forEach((frame, i) => {
               state.frames[startIndex + i] = frame
+              if (state.firstHighlight === null && frame.differenceRate >= 0.02) {
+                state.firstHighlight = { time: performance.now(), sampleTime: frame.sampleTime }
+              }
             })
           }
           if (data.type === 'finished') state.finished = { ...data, time: performance.now() }
@@ -243,8 +262,7 @@ try {
   }
   const firstPair = await readPair(null)
   let tailReview = null
-  if (mode === 'review') {
-    if (!known) throw new Error('Review requires the known 3 GiB fixtures')
+  if (mode === 'review' && known) {
     const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
     const point = await lane.evaluate((canvas) => {
       const viewport = canvas.closest('[data-timeline-scroll]')
@@ -360,9 +378,23 @@ try {
   ) {
     errors.push('Three-way path did not complete')
   }
-  const captured = state.thumbnails.filter((sample) => sample.captured !== undefined)
+  let captured = state.thumbnails.filter((sample) => sample.captured !== undefined)
   if (known) {
     const expected = mode === 'off' ? 0 : 120
+    if (captured.length < expected) {
+      const thumbnails = await page.waitForFunction(
+        (count) => {
+          const captured = window.comparisonDiagnostic.thumbnails.filter(
+            (sample) => sample.captured !== undefined,
+          )
+          return captured.length >= count ? captured : null
+        },
+        expected,
+        { timeout: 120_000 },
+      )
+      captured = await thumbnails.jsonValue()
+      await thumbnails.dispose()
+    }
     if (
       captured.length !== expected ||
       captured.some(
@@ -377,6 +409,8 @@ try {
   const samples = await memory?.stop()
   const values = samples?.map((sample) => sample.rssBytes).filter(Number.isFinite) ?? []
   const seekTimes = seeks.map((seek) => seek.ms).sort((a, b) => a - b)
+  const sinceAnalysisStarted = (sample) =>
+    sample ? { ms: sample.time - state.analysisStarted, sampleTime: sample.sampleTime } : null
   console.log(
     JSON.stringify({
       version: browser.version(),
@@ -390,6 +424,11 @@ try {
       ...workerOptions,
       firstPairPresentedMs: firstPair.time - state.loadStart,
       firstResultMs: state.firstResult - state.loadStart,
+      firstOverviewMark: sinceAnalysisStarted(state.firstOverviewMark),
+      firstOverviewHighlight: sinceAnalysisStarted(state.firstOverviewHighlight),
+      firstHighlight: sinceAnalysisStarted(state.firstHighlight),
+      overviewMs: state.finished.overviewMs,
+      analysisMs: state.finished.time - state.analysisStarted,
       workerFinishedMs: state.finished.time - state.loadStart,
       completionVisibleMs: state.completionVisible - state.loadStart,
       splitIndex: state.finished.splitIndex,

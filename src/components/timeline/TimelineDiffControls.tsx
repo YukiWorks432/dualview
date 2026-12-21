@@ -60,6 +60,20 @@ export function TimelineDiffControls() {
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore((state) => state.progress)
   const highlightCount = useTimelineDiffStore((state) => state.segments.length)
+  const overview = useTimelineDiffStore((state) => state.overview)
+  const frameTable = useTimelineDiffStore((state) => state.frameTable)
+  const samples = Object.entries(overview)
+  let likelyCount = 0
+  let pendingCount = 0
+  let pendingLikelyCount = 0
+  for (const [index, frame] of samples) {
+    const rate = frame.differenceRate ?? 0
+    const likely = rate > 0 && rate >= areaThreshold
+    if (likely) likelyCount++
+    if (frameTable[Number(index)]) continue
+    pendingCount++
+    if (likely) pendingLikelyCount++
+  }
   const hasHighlights = highlightCount > 0
   const completed = useTimelineDiffStore((state) => state.completedFrames)
   const elapsedSeconds = useTimelineDiffStore((state) => state.elapsedSeconds)
@@ -162,6 +176,15 @@ export function TimelineDiffControls() {
         className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
       >
         {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
+        {pendingCount > 0 && (
+          <span className="text-amber-300">
+            Overview: {pendingLikelyCount} likely{' '}
+            {pendingLikelyCount === 1 ? 'difference' : 'differences'}
+          </span>
+        )}
+        {pendingCount > 0 && likelyCount >= samples.length * 0.8 && (
+          <span className="text-amber-300">Check alignment, color, and timing</span>
+        )}
         <label
           className="flex items-center gap-1 text-text-muted"
           title="Pixel color threshold. Updates existing results immediately."
@@ -244,6 +267,11 @@ export function TimelineDiffControls() {
           <i className="ml-1 h-2 w-2 bg-[#e6a23c]" /> Gap
           <i className="ml-1 h-2 w-2 bg-[#a78bfa]" /> Unsupported
           <i className="ml-1 h-2 w-2 bg-[#f87171]" /> Error
+          <span title="Gray marks show overview samples. Yellow marks show samples above the highlight threshold.">
+            <i className="mr-0.5 inline-block h-2 w-1 bg-slate-400" />
+            <i className="mr-1 inline-block h-2 w-1 bg-amber-300" />
+            Overview sample
+          </span>
         </span>
       </div>
     </div>

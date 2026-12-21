@@ -1,6 +1,8 @@
 import type { CanvasSink } from 'mediabunny'
 
-import type { FrameTiming } from './timelineDiff'
+import type { TimelineClip } from '../../types'
+import { calculateMediaTime } from './timeline'
+import { findFrameAtMediaTime, type FrameTiming } from './timelineDiff'
 import type { TimelineDiffProfile } from './timelineDiffParallel'
 
 const TIMESTAMP_TOLERANCE = 1e-6
@@ -17,6 +19,17 @@ export function hasDistinctTimestamps(sortedPackets: readonly FrameTiming[]): bo
 export interface FrameRequest {
   time: number
   timing: FrameTiming
+}
+
+export function getFrameRequest(
+  clip: TimelineClip,
+  frames: readonly FrameTiming[],
+  sampleTime: number,
+): FrameRequest | null {
+  const time = calculateMediaTime(sampleTime, clip)
+  if (time === null) return null
+  const timing = findFrameAtMediaTime(frames, time)
+  return timing ? { time, timing } : null
 }
 
 interface FramePixels {

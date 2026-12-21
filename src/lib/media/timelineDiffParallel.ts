@@ -10,6 +10,7 @@ export interface TimelineDiffSource {
 
 export interface TimelineDiffRequest {
   parallel: boolean
+  overview?: boolean
   separateScale?: boolean
   frequentReadback?: boolean
   readback?: 'individual' | 'paired' | 'packed'
@@ -37,6 +38,7 @@ export interface SourceMetadata {
   displayHeight: number
   orderedRead: boolean
   avcKeyTimes?: Set<number>
+  overviewDecodeCosts?: Map<number, number>
   unsupportedReason?: string
 }
 
@@ -119,6 +121,12 @@ export interface TimelineDiffProfile {
 
 export type TimelineDiffWorkerResponse =
   | {
+      type: 'overview'
+      jobId: string
+      index: number
+      frame: TimelineDiffFrameScore
+    }
+  | {
       type: 'progress'
       jobId: string
       totalFrames: number
@@ -129,6 +137,7 @@ export type TimelineDiffWorkerResponse =
       type: 'finished'
       jobId: string
       status: 'complete' | 'partial' | 'unsupported' | 'error' | 'stale'
+      overviewMs?: number
       resumable?: boolean
       splitIndex?: number
       priorityStartIndex?: number
@@ -291,6 +300,7 @@ export function startTimelineDiffTail(
       else stop()
       return
     }
+    if (data.type !== 'progress') return
     const { startIndex, frames } = data.range
     if (
       data.totalFrames !== request.eventTimes.length - 1 ||

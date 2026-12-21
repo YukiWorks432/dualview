@@ -220,6 +220,10 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
   worker.addEventListener('message', (event: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (activeJob?.worker !== worker || event.data.jobId !== jobId) return
 
+    if (event.data.type === 'overview') {
+      useTimelineDiffStore.getState().receiveOverview(jobId, event.data.index, event.data.frame)
+      return
+    }
     if (event.data.type === 'progress') {
       useTimelineDiffStore
         .getState()

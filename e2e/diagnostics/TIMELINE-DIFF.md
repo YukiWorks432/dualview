@@ -459,3 +459,26 @@ GPU無効の4K・30秒では、別の試作ビルド内で従来方式、2組、
 | GPU無効・HD・30秒  |    6.726 (6.667–6.794) |    6.742 (6.709–6.859) |     +0.24% |
 
 全32試行で、300秒は9,000区間、30秒は900区間の時刻・状態・差分率が基準と一致した。GPU無効の4Kでは中央値の差が272 msで、方式内の試行間の幅は旧方式411 ms、自動選択602 msだった。5組の反復では自動選択が3回遅く、2回速かった。GPU無効状態で判定だけを新しいブラウザーのWorkerで5回測ると、毎回従来方式を選び、所要時間は0.4–0.5 msだった。比較経路と読み出し回数が同一であり、中央値の差はこの測定の試行間変動の範囲に収まった。
+
+## 全編解析前の概観
+
+概観は映像のメタデータを読み終えた後、全フレームの比較に先立って最大48点を調べる。2秒以上の窓ごとに、A/Bの表示フレームがそろい、少なくとも片側がキーフレームである点から、追加デコードが最も少ない点を選ぶ。両側がキーフレームの場合は追加デコードを0と見積もる。同じコストの窓は全編に分散する順序で読む。概観への時間配分は比較対象の1秒につき10 ms、下限120 ms、上限700 ms。時間切れ、取得失敗、中止に応じて概観を終了する。
+
+- 5分の既知4K素材は、差分が5秒周期の2秒目に1フレームずつ入る。共通キーフレームで差分が見えなくても、上記の `TIMELINE_DIFF_BUILD=1`、`TIMELINE_DIFF_KNOWN=1`、`TIMELINE_DIFF_REFERENCE` つきの実行で9,000区間と既知差分60件を照合する。
+- 早期表示は、4K・30 fps・60秒で20–25秒に続く差分と41秒に1フレームだけの差分を仕込み、GOP間隔が同じ組とずれた組をそれぞれ測る。製品をビルドして `node e2e/diagnostics/timeline-diff-ui.mjs A.mp4 B.mp4 review` を使う。同一ビルド・同じ素材で `TIMELINE_DIFF_OVERVIEW=0` を指定すると、概観を省いた基準を測定できる。
+- `firstOverviewMark` と `firstOverviewHighlight` は最初の概観の印と強調の表示時刻、`firstHighlight` は全フレームの比較による最初の差分通知。いずれも解析要求からの経過と対象時刻を記録する。`overviewMs` はメタデータ取得後の概観に使った時間、`analysisMs` は解析要求から本解析終了までの時間。既知素材の `review` では、フィルムストリップが揃うまで追加で待ち、解析完了と独立に120枚の取得時刻と順序を検証する。
+
+60秒素材の生成例（PowerShell）。AとBのGOPは60、B50は50。BとB50の差分は画面の12.5%を覆う同じ白い矩形で、0から数えた600–749番と1,230番の計151フレームに入る。
+
+```powershell
+$overviewBox = "drawbox=x=1440:y=540:w=960:h=1080:color=white:t=fill:enable='between(n,600,749)+eq(n,1230)'"
+foreach ($overviewSide in 'a', 'b', 'b50') {
+  $overviewFilter = if ($overviewSide -eq 'a') { 'null' } else { $overviewBox }
+  $overviewGop = if ($overviewSide -eq 'b50') { 50 } else { 60 }
+  ffmpeg -v error -nostdin -n -f lavfi -i 'testsrc2=s=3840x2160:r=30:d=60' -vf $overviewFilter -an `
+    -c:v libx264 -profile:v main -preset ultrafast -bf 3 -g $overviewGop -keyint_min $overviewGop `
+    -sc_threshold 0 -b:v 40M -minrate 40M -maxrate 40M -bufsize 16M `
+    -x264-params 'nal-hrd=cbr:b-adapt=0' -threads 6 -video_track_timescale 90000 `
+    -movflags +faststart "overview-$overviewSide.mp4"
+}
+```
