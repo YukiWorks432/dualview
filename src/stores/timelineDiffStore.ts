@@ -7,6 +7,7 @@ import {
   type TimelineDiffSegment,
 } from '../lib/media/timelineDiff'
 import type { TimelineDiffRange } from '../lib/media/timelineDiffParallel'
+import { timelineDiffProgressPercent } from '../lib/media/timelineDiffProgress'
 
 export type TimelineDiffResolution = 'standard' | 'detailed'
 export type TimelineDiffAnalysisStatus =
@@ -29,6 +30,10 @@ interface TimelineDiffStore {
   progress: number
   completedFrames: number
   totalFrames: number
+  startedAt: number
+  elapsedSeconds: number | null
+  previewPriorityUntil: number
+  workerTime: number | undefined
   jobId: string | null
   sourceFingerprint: string | null
   frames: TimelineDiffFrameScore[]
@@ -45,6 +50,7 @@ interface TimelineDiffStore {
     frames: TimelineDiffFrameScore[],
     completedFrames: number,
     totalFrames: number,
+    workerTime?: number,
   ) => void
   updatePreview: (jobId: string, partition: number, range: TimelineDiffRange | null) => void
   requestCancellation: (jobId: string) => void
@@ -68,6 +74,7 @@ type SavedResult = Pick<
   | 'progress'
   | 'completedFrames'
   | 'totalFrames'
+  | 'elapsedSeconds'
   | 'canResume'
   | 'savedTail'
 >
@@ -91,6 +98,7 @@ function saveResult(state: TimelineDiffStore) {
     progress,
     completedFrames,
     totalFrames,
+    elapsedSeconds,
     canResume,
     savedTail,
   } = state
@@ -103,6 +111,7 @@ function saveResult(state: TimelineDiffStore) {
     progress,
     completedFrames,
     totalFrames,
+    elapsedSeconds,
     canResume,
     savedTail,
   })
@@ -150,6 +159,10 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   progress: 0,
   completedFrames: 0,
   totalFrames: 0,
+  startedAt: 0,
+  elapsedSeconds: null,
+  previewPriorityUntil: 0,
+  workerTime: undefined,
   jobId: null,
   sourceFingerprint: null,
   frames: [],
@@ -184,6 +197,10 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       progress: 0,
       completedFrames: 0,
       totalFrames: 0,
+      startedAt: performance.now(),
+      elapsedSeconds: null,
+      previewPriorityUntil: 0,
+      workerTime: undefined,
       jobId,
       sourceFingerprint,
       frames: [],
@@ -193,9 +210,19 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
     })
   },
 
-  resumeAnalysis: (jobId) => set({ status: 'analyzing', jobId, canResume: false, message: null }),
+  resumeAnalysis: (jobId) =>
+    set({
+      status: 'analyzing',
+      jobId,
+      canResume: false,
+      message: null,
+      startedAt: performance.now(),
+      elapsedSeconds: null,
+      previewPriorityUntil: 0,
+      workerTime: undefined,
+    }),
 
-  appendFrames: (jobId, batch, completedFrames, totalFrames) =>
+  appendFrames: (jobId, batch, completedFrames, totalFrames, workerTime) =>
     set((state) => {
       if (state.jobId !== jobId) return state
       const frames = state.frames.concat(batch)
@@ -209,8 +236,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         ),
         completedFrames,
         totalFrames,
-        progress:
-          totalFrames > 0 ? Math.min(99, Math.floor((completedFrames / totalFrames) * 100)) : 0,
+        workerTime,
+        progress: timelineDiffProgressPercent(completedFrames, totalFrames),
       }
     }),
 
@@ -257,6 +284,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         preview: {},
         savedTail: status === 'partial' && resumable ? savedTail : undefined,
         progress: status === 'complete' ? 100 : state.progress,
+        elapsedSeconds: status === 'complete' ? (performance.now() - state.startedAt) / 1000 : null,
       }
     }),
 

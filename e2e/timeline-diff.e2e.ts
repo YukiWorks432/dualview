@@ -14,21 +14,15 @@ async function uploadToTrack(
 }
 
 async function waitForAnalysisProgress(page: import('@playwright/test').Page) {
-  const status = page.getByText(/^Analyzing \d+% confirmed$/).first()
-  await expect
-    .poll(
-      async () => {
-        const text = await status.textContent()
-        const match = /Analyzing (\d+)%/.exec(text ?? '')
-        return match ? Number(match[1]) : -1
-      },
-      { timeout: 30_000, intervals: [100, 250, 500] },
-    )
-    .toBeGreaterThanOrEqual(5)
-  const text = await status.textContent()
-  const progress = Number(/Analyzing (\d+)%/.exec(text ?? '')?.[1] ?? -1)
-  expect(progress).toBeLessThan(100)
-  return progress
+  // 完了直前の短い進捗表示も、ブラウザーの描画フレームごとに確認する。
+  await page.waitForFunction(
+    () => {
+      const status = document.querySelector('[aria-label="Analysis actions"]')?.textContent ?? ''
+      return status.includes('Analyzing') && /Scanned (?:[5-9]|[1-9]\d)%/.test(status)
+    },
+    undefined,
+    { timeout: 30_000 },
+  )
 }
 
 async function sampleFrameDifferenceRates(
@@ -372,6 +366,7 @@ test('cancels a high-resolution analysis and keeps partial results', async ({ pa
   await expect(page.getByText('Partial results', { exact: true }).first()).toBeVisible({
     timeout: 60_000,
   })
+  await expect(page.getByText(/^Scanned [1-9]\d?%$/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Analyze', exact: true })).toBeEnabled()
 
   const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })

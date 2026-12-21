@@ -85,6 +85,7 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
   const segments = useTimelineDiffStore((state) => state.segments)
   const preview = useTimelineDiffStore((state) => state.preview)
   const completed = useTimelineDiffStore((state) => state.completedFrames)
+  const workerTime = useTimelineDiffStore((state) => state.workerTime)
   const provisional = useMemo(
     () => unconfirmedTimelineDiffFrames(preview, completed),
     [preview, completed],
@@ -174,7 +175,19 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       context.setTransform(1, 0, 0, dpr, 0, 0)
 
       if (needsFullDraw) {
+        const tile = document.createElement('canvas')
+        tile.width = tile.height = 8
+        const hatch = tile.getContext('2d')
         context.fillStyle = RASTER_COLORS[0]
+        if (hatch) {
+          hatch.fillStyle = RASTER_COLORS[0]
+          hatch.fillRect(0, 0, 8, 8)
+          hatch.fillStyle = '#2a3540'
+          for (let y = 0; y < 8; y++) {
+            hatch.fillRect(7 - y, y, 1, 1)
+          }
+          context.fillStyle = context.createPattern(tile, 'repeat') ?? RASTER_COLORS[0]
+        }
         context.fillRect(0, 0, pixelWidth, height)
       }
 
@@ -185,7 +198,15 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       ) {
         if (!context) return
         const { top, kinds } = options
-        context.globalAlpha = 0.95
+        // 同じ列に丸められた確定済み区間の上側は上書きしない。
+        const confirmedEnd =
+          mapTimelineDiffIntervalToRaster(
+            0,
+            frames.at(-1)?.endTime ?? 0,
+            pixelsPerSecond,
+            width,
+            pixelWidth,
+          )?.endPixel ?? 0
         for (let index = from; index < scores.length; index++) {
           const frame = scores[index]
           const range = mapTimelineDiffIntervalToRaster(
@@ -211,13 +232,17 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
           for (let pixel = range.startPixel + 1; pixel <= range.endPixel; pixel++) {
             const nextValue = pixel < range.endPixel ? kinds[pixel] : -1
             if (nextValue === runValue) continue
+            const unconfirmedStart = Math.max(runStart, confirmedEnd)
+            if (top > 0 && pixel > unconfirmedStart) {
+              context.fillStyle = RASTER_COLORS[0]
+              context.fillRect(unconfirmedStart, 0, pixel - unconfirmedStart, top)
+            }
             context.fillStyle = RASTER_COLORS[runValue] ?? RASTER_COLORS[0]
             context.fillRect(runStart, top, pixel - runStart, options.height)
             runStart = pixel
             runValue = nextValue
           }
         }
-        context.globalAlpha = 1
       }
 
       paintRange(frames, needsFullDraw ? 0 : previous.frameCount, {
@@ -281,6 +306,22 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         aria-label="Read-only A/B difference lane. Click to seek the shared timeline."
         title={hoverTitle}
       />
+      {status === 'analyzing' &&
+        [
+          ['main', workerTime] as const,
+          ...Object.entries(preview).map(
+            ([partition, range]) => [partition, range.frames.at(-1)?.endTime] as const,
+          ),
+        ].map(([partition, time]) =>
+          time === undefined ? null : (
+            <div
+              key={partition}
+              className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-full bg-sky-300"
+              style={{ left: time * pixelsPerSecond }}
+              aria-hidden="true"
+            />
+          ),
+        )}
       <div
         className="absolute top-0 bottom-0 z-10 w-px bg-white pointer-events-none"
         style={{ left: currentTime * pixelsPerSecond }}

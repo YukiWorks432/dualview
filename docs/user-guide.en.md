@@ -103,8 +103,13 @@ has one unedited H.264 video with matching frame times and a duration of at leas
 Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
 proceeds sequentially. The lower band of the difference lane shows provisional highlights as
 the later section is processed. You can click them or use the previous/next controls to inspect them.
-Progress shows the confirmed portion from the start. Provisional marks may disappear when a job is
-cancelled or falls back to sequential analysis.
+`Scanned` shows confirmed and provisional coverage together. Hover over it to see the confirmed
+portion from the start. Hatching marks unscanned areas, and thin vertical lines mark worker
+positions. The `found` count includes provisional highlights and lists their count separately.
+An estimated time remaining appears when scanning reaches a steady pace. The estimate is hidden
+while ProRes preview takes priority. The scanned percentage can decrease if provisional results
+disappear when a job is cancelled or falls back to sequential analysis. On completion, the display
+shows elapsed time and the highlight count.
 
 `Cancel` keeps the continuous results from the start. With one unedited H.264 video per track
 and matching frame times at standard resolution, `Resume` appears when those results can be reused.
