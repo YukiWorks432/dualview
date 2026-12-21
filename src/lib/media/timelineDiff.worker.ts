@@ -4,9 +4,10 @@ import type { TimelineClip } from '../../types'
 import { ensureProResDecoder } from './prores'
 import { calculateMediaTime, findActiveClip } from './timeline'
 import {
-  calculatePixelDifferenceRate,
   collectTimelineDiffEventTimes,
   findFrameAtMediaTime,
+  timelineDiffHistogramRate,
+  timelineDiffScoreAtThreshold,
   type FrameTiming,
   type TimelineDiffFrameScore,
 } from './timelineDiff'
@@ -15,6 +16,7 @@ import {
   hasDistinctTimestamps,
   type FrameRequest,
 } from './timelineDiffFrameReader'
+import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
 import {
   planTimelineDiff,
   matchesResumePoint,
@@ -448,10 +450,7 @@ function validateSavedTail(
       frame.status === 'compared' &&
       frame.clipAId === request.clipsA[0]?.id &&
       frame.clipBId === request.clipsB[0]?.id &&
-      frame.differenceRate !== null &&
-      Number.isFinite(frame.differenceRate) &&
-      frame.differenceRate >= 0 &&
-      frame.differenceRate <= 1
+      frame.histogram !== undefined
     )
   })
     ? range
@@ -616,7 +615,9 @@ async function analyze(
         workerTime = undefined
         reusedFrames = savedTail.frames.length
         completedFrames = index + reusedFrames
-        batch = savedTail.frames
+        batch = savedTail.frames.map((frame) =>
+          timelineDiffScoreAtThreshold(frame, request.colorThreshold),
+        )
         savedTail = undefined
         flushProgress()
         index = completedFrames - 1
@@ -743,12 +744,9 @@ async function analyze(
             if (profile) profile.frameWaitMs += performance.now() - frameStart
             assertNotCancelled(jobId)
             const compareStart = profile ? performance.now() : 0
-            const differenceRate = calculatePixelDifferenceRate(
+            const histogram = calculateTimelineDiffHistogram(
               resultA.data,
               resultB.data,
-              workspace.width,
-              workspace.height,
-              request.colorThreshold,
               resultA.opaque && resultB.opaque,
             )
             if (profile) profile.compareMs += performance.now() - compareStart
@@ -759,8 +757,9 @@ async function analyze(
               clipB,
               'compared',
               undefined,
-              differenceRate,
+              timelineDiffHistogramRate(histogram, request.colorThreshold),
             )
+            score.histogram = histogram
           } catch (error) {
             if (error instanceof CancelledAnalysisError) throw error
             score = makeScore(

@@ -95,7 +95,7 @@ $env:TIMELINE_DIFF_REFERENCE = 'large-video.local/timeline-diff-baseline.json'
 
 `TIMELINE_DIFF_KNOWN=1` はサイズと9,000区間の時刻、A/B、状態、全差分率を照合する。
 既知の60件は各5秒周期の2秒目、差分率12.5%。比較件数が同じでも差分位置がずれれば失敗する。
-`TIMELINE_DIFF_REFERENCE` には先に保存した結果JSONを渡す。上書きを防ぐため `TIMELINE_DIFF_FRAMES` は未作成のパスを使う。
+`TIMELINE_DIFF_REFERENCE` には先に保存した結果JSONを渡す。上書きを防ぐため `TIMELINE_DIFF_FRAMES` は未作成のパスを使う。画素の度数は再開に使うため結果JSONに保存する。前後の比較とSHA-256には時刻・状態・差分率など従来の項目を使う。
 通常どおり並列化できる環境で既知素材を測る場合は、実際に後半が採用されたことも検証する。
 並列に対応しない端末では `VITE_PARALLEL_TIMELINE_DIFF=0` を使い、単一処理として比較する。
 
@@ -203,7 +203,7 @@ OSのファイルキャッシュや背景負荷は統制していない。実写
 - 製品ビルドの保存先を比較する場合は、Workerと画面の診断で該当するパスを `TIMELINE_DIFF_DIST` に指定する。
 - Worker診断の `TIMELINE_DIFF_READBACK` に `individual`（素材ごとに描画後すぐ読む）、`paired`（両側を描画後、別々に読む）、`packed`（既定。一度に読む）を指定できる。
 - `firstTailHighlightMs` は後続区間の差分率2%以上の最初の結果通知を受けるまで。暫定通知がないビルドでは確定通知で計測する。
-- 再開診断では `TIMELINE_DIFF_RESUME=2250` と `TIMELINE_DIFF_SAVED_TAIL=4500:2250` で保存済み結果を渡せる。`reusedFrames` と基準JSONの全件一致を確認する。
+- 再開診断では `TIMELINE_DIFF_RESUME=2250` と `TIMELINE_DIFF_SAVED_TAIL=4500:2250` で保存済み結果を渡せる。後半を再利用するときは計測対象の版で保存した結果JSONを使う。`reusedFrames` と基準JSONの全件一致を確認する。
 
 ### RTX 5080での実装前後
 
