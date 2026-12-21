@@ -46,30 +46,34 @@ export function TemporalDiffGraph({ isVisible }: TemporalDiffGraphProps) {
   const status = useTimelineDiffStore((state) => state.status)
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore((state) => state.progress)
-  const hasPreview = useTimelineDiffStore((state) => Object.keys(state.preview).length > 0)
-  const frames = useTimelineDiffStore((state) => state.frames)
+  const frameTable = useTimelineDiffStore((state) => state.frameTable)
+  const comparedRanges = useTimelineDiffStore((state) => state.comparedRanges)
+  const frameCount = useTimelineDiffStore((state) => state.completedFrames)
   const segments = useTimelineDiffStore((state) => state.segments)
 
   const points = useMemo<GraphPoint[]>(() => {
-    const step = Math.max(1, Math.ceil(frames.length / 1200))
+    const step = Math.max(1, Math.ceil(frameCount / 1200))
     const result: GraphPoint[] = []
-    for (let index = 0; index < frames.length; index += step) {
-      const group = frames.slice(index, index + step)
-      const compared = group.filter(
-        (frame) => frame.status === 'compared' && frame.differenceRate !== null,
-      )
-      if (compared.length === 0) {
-        const frame = group[0]
-        result.push({ time: (frame.startTime + frame.endTime) / 2, rate: null })
-        continue
+    for (const { startIndex, endIndex } of comparedRanges) {
+      if (result.length) result.push({ time: frameTable[startIndex].startTime, rate: null })
+      for (let index = startIndex; index < endIndex; index += step) {
+        const group = frameTable.slice(index, Math.min(endIndex, index + step))
+        const compared = group.filter(
+          (frame) => frame.status === 'compared' && frame.differenceRate !== null,
+        )
+        if (compared.length === 0) {
+          const frame = group[0]
+          result.push({ time: (frame.startTime + frame.endTime) / 2, rate: null })
+          continue
+        }
+        const peak = compared.reduce((best, frame) =>
+          (frame.differenceRate ?? 0) > (best.differenceRate ?? 0) ? frame : best,
+        )
+        result.push({ time: peak.sampleTime, rate: peak.differenceRate })
       }
-      const peak = compared.reduce((best, frame) =>
-        (frame.differenceRate ?? 0) > (best.differenceRate ?? 0) ? frame : best,
-      )
-      result.push({ time: peak.sampleTime, rate: peak.differenceRate })
     }
     return result
-  }, [frames])
+  }, [comparedRanges, frameCount, frameTable])
 
   const peakCount = segments.length
 
@@ -191,7 +195,7 @@ export function TemporalDiffGraph({ isVisible }: TemporalDiffGraphProps) {
     const observer = new ResizeObserver(draw)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [currentTime, duration, frames, hoveredTime, isVisible, points, segments])
+  }, [currentTime, duration, hoveredTime, isVisible, points, segments])
 
   const handleClick = useCallback(
     (event: React.MouseEvent<HTMLCanvasElement>) => {
@@ -233,8 +237,7 @@ export function TemporalDiffGraph({ isVisible }: TemporalDiffGraphProps) {
         <span className="text-xs text-text-muted" title={message ?? undefined}>
           {statusLabel(status)}
           {status === 'analyzing' ? ' ' + progress + '% confirmed' : ''}
-          {frames.length > 0 ? ' · ' + peakCount + ' highlighted intervals' : ''}
-          {hasPreview ? ' · Confirmed intervals only' : ''}
+          {frameCount > 0 ? ' · ' + peakCount + ' highlighted intervals' : ''}
         </span>
       </div>
       <div ref={containerRef} className="h-32 relative">
@@ -247,7 +250,7 @@ export function TemporalDiffGraph({ isVisible }: TemporalDiffGraphProps) {
           role="img"
           aria-label="Temporal A/B frame difference graph. Click to seek."
         />
-        {frames.length === 0 && status === 'idle' && (
+        {frameCount === 0 && status === 'idle' && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-text-muted">
             Run analysis from the timeline controls to view results.
           </div>

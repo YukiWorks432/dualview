@@ -33,13 +33,30 @@ const known = process.env.TIMELINE_DIFF_KNOWN === '1'
 const reference = process.env.TIMELINE_DIFF_REFERENCE
   ? JSON.parse(await readFile(process.env.TIMELINE_DIFF_REFERENCE, 'utf8'))
   : null
-const prefixCount = Number(process.env.TIMELINE_DIFF_RESUME ?? '0')
-if (
-  !Number.isSafeInteger(prefixCount) ||
-  prefixCount < 0 ||
-  (prefixCount > 0 && (!reference || prefixCount >= reference.length))
-) {
-  throw new Error('Resume requires a baseline JSON and a nonempty remaining range')
+const resumeSpec = process.env.TIMELINE_DIFF_RESUME
+const retainedRanges = []
+let retainedCount = 0
+if (resumeSpec) {
+  let precedingEnd = 0
+  for (const range of resumeSpec.split(',')) {
+    const [startIndex, count] = range.includes(':')
+      ? range.split(':').map(Number)
+      : [0, Number(range)]
+    if (
+      !reference ||
+      !Number.isSafeInteger(startIndex) ||
+      !Number.isSafeInteger(count) ||
+      startIndex < precedingEnd ||
+      count <= 0 ||
+      startIndex + count > reference.length ||
+      range.split(':').length > 2
+    )
+      throw new Error('TIMELINE_DIFF_RESUME requires start:length ranges in reference order')
+    precedingEnd = startIndex + count
+    retainedCount += count
+    retainedRanges.push({ startIndex, endIndex: precedingEnd })
+  }
+  if (retainedCount >= reference.length) throw new Error('Resume requires an unprocessed interval')
 }
 if (
   known &&
@@ -51,32 +68,6 @@ if (
   throw new Error(
     'Known comparison requires both 300-second, 3 GiB fixtures at standard resolution',
   )
-}
-const savedTailSpec = process.env.TIMELINE_DIFF_SAVED_TAIL
-let savedTail
-if (savedTailSpec) {
-  const [startIndex, length] = savedTailSpec.split(':').map(Number)
-  if (
-    !prefixCount ||
-    !reference ||
-    !Number.isSafeInteger(startIndex) ||
-    !Number.isSafeInteger(length) ||
-    length <= 0 ||
-    startIndex < prefixCount ||
-    startIndex + length > reference.length
-  ) {
-    throw new Error('TIMELINE_DIFF_SAVED_TAIL requires start:length in the reference result')
-  }
-  savedTail = {
-    startIndex,
-    frames: reference.slice(startIndex, startIndex + length).map((frame) => {
-      if (!frame.histogram) return frame
-      return {
-        ...frame,
-        histogram: { ...frame.histogram, counts: Uint32Array.from(frame.histogram.counts) },
-      }
-    }),
-  }
 }
 const profile = process.env.TIMELINE_DIFF_PROFILE === '1'
 const memoryEnabled = process.env.TIMELINE_DIFF_MEMORY === '1'
@@ -138,8 +129,7 @@ try {
       frequentReadback,
       readback,
       readbackBatchSize,
-      prefix,
-      savedTail,
+      retained,
       referenceCount,
     }) => {
       const files = [...document.querySelector('input').files]
@@ -169,7 +159,6 @@ try {
         frequentReadback,
         readback,
         readbackBatchSize,
-        previewTail: true,
         duration,
         clipsA: [a],
         clipsB: [b],
@@ -221,14 +210,25 @@ try {
         type: 'analyze',
         jobId: 'bench',
         input,
-        resume: prefix.length
-          ? { intervals: prefix, totalFrames: referenceCount, savedTail }
+        resume: retained.length
+          ? {
+              totalFrames: referenceCount,
+              ranges: retained.map(({ startIndex, frames }) => ({
+                startIndex,
+                intervals: frames.map(({ startTime, endTime }) => ({ startTime, endTime })),
+              })),
+            }
           : undefined,
       }
       let start = performance.now()
       const worker = new Worker(url, { type: 'module' })
       return new Promise((resolve, reject) => {
         const frames = []
+        for (const { startIndex, frames: previous } of retained) {
+          previous.forEach((frame, i) => {
+            frames[startIndex + i] = frame
+          })
+        }
         let firstResultMs
         let firstTailHighlightMs
         worker.onerror = (error) => reject(new Error(error.message))
@@ -238,27 +238,32 @@ try {
             worker.postMessage(request)
           } else if (data.type === 'progress') {
             firstResultMs ??= performance.now() - start
-            if (prefix.length + frames.length + data.frames.length !== data.completedFrames) {
-              reject(new Error('Non-contiguous progress'))
-              return
+            const { startIndex, frames: batch } = data.range
+            for (const [offset, frame] of batch.entries()) {
+              const index = startIndex + offset
+              if (frames[index]) {
+                reject(new Error('Repeated result at interval ' + index))
+                return
+              }
+              frames[index] = frame
             }
             if (
               firstTailHighlightMs === undefined &&
-              data.frames.some(
+              batch.some(
                 (frame) =>
                   frame.startTime >= duration / (diagnosticThreeWay ? 3 : 2) &&
                   frame.differenceRate >= 0.02,
               )
             )
               firstTailHighlightMs = performance.now() - start
-            frames.push(...data.frames)
-          } else if (data.type === 'preview') {
-            if (
-              firstTailHighlightMs === undefined &&
-              data.range?.frames.some((frame) => frame.differenceRate >= 0.02)
-            )
-              firstTailHighlightMs = performance.now() - start
           } else if (data.status === 'complete') {
+            if (
+              frames.flat().length !== frames.length ||
+              (referenceCount && frames.length !== referenceCount)
+            ) {
+              reject(new Error('Missing interval results'))
+              return
+            }
             resolve({
               ms: performance.now() - start,
               firstResultMs,
@@ -296,16 +301,14 @@ try {
       frequentReadback,
       readback,
       readbackBatchSize,
-      prefix:
-        reference
-          ?.slice(0, prefixCount)
-          .map(({ startTime, endTime }) => ({ startTime, endTime })) ?? [],
+      retained: retainedRanges.map(({ startIndex, endIndex }) => ({
+        startIndex,
+        frames: reference.slice(startIndex, endIndex),
+      })),
       referenceCount: reference?.length,
-      savedTail,
     },
   )
-  const { frames: measured, ...counts } = result
-  const frames = [...(reference?.slice(0, prefixCount) ?? []), ...measured]
+  const { frames, ...counts } = result
   const encodeScores = (scores) =>
     JSON.stringify(scores, (key, value) => (key === 'histogram' ? undefined : value))
   const json = encodeScores(frames)
@@ -319,15 +322,15 @@ try {
       : []),
     ...(known &&
     parallel &&
-    !prefixCount &&
+    !retainedCount &&
     (counts.fallback ||
       counts.splitIndex !== (diagnosticThreeWay ? 3000 : 4500) ||
       (diagnosticThreeWay && counts.secondSplitIndex !== 6000) ||
       counts.tailFrames !== (diagnosticThreeWay ? 6000 : 4500))
       ? ['Expected parallel path did not complete']
       : []),
-    ...(savedTail && savedTail.frames.length !== counts.reusedFrames
-      ? ['Expected saved tail was not reused']
+    ...(retainedCount && retainedCount !== counts.reusedFrames
+      ? ['Expected retained ranges were not reused']
       : []),
     ...(known && !parallel && counts.tailFrames !== 0
       ? ['Unexpected tail frames in serial run']
@@ -354,7 +357,7 @@ try {
       resolution,
       sizes,
       host: { os: release(), cpu: cpus()[0]?.model, cores: cpus().length, memoryBytes: totalmem() },
-      prefixCount,
+      retainedRanges,
       diagnosticThreeWay,
       diagnosticWholeRangeSplit,
       frequentReadback,

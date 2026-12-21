@@ -1,23 +1,5 @@
-import type { TimelineDiffRange } from './timelineDiffParallel'
-
 export function timelineDiffProgressPercent(scanned: number, total: number): number {
   return total > 0 ? Math.min(99, Math.floor((scanned * 100) / total)) : 0
-}
-
-export function countScannedTimelineDiffFrames(
-  completed: number,
-  preview: Record<number, TimelineDiffRange>,
-): number {
-  let scanned = completed
-  let end = completed
-  for (const { startIndex, frames } of Object.values(preview).sort(
-    (a, b) => a.startIndex - b.startIndex,
-  )) {
-    const rangeEnd = startIndex + frames.length
-    scanned += Math.max(0, rangeEnd - Math.max(end, startIndex))
-    end = Math.max(end, rangeEnd)
-  }
-  return scanned
 }
 
 interface ScanSample {

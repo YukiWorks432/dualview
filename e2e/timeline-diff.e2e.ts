@@ -107,7 +107,14 @@ test('ProRes analysis preserves every interval when playback priority ends', asy
         worker.onerror = (e) => reject(new Error(e.message))
         worker.onmessage = ({ data }) => {
           if (data.type === 'progress') {
-            for (const frame of data.frames) rates.push(frame.differenceRate)
+            for (const [offset, frame] of data.range.frames.entries()) {
+              const index = data.range.startIndex + offset
+              if (rates[index] !== undefined) {
+                reject(new Error('Repeated comparison at interval ' + index))
+                return
+              }
+              rates[index] = frame.differenceRate
+            }
             if (!duringPlayback) {
               duringPlayback = rates.length
               worker.postMessage({ type: 'previewActivity', jobId, playing: false })
@@ -749,19 +756,21 @@ test('repaints a completed lane when restoring the other resolution at a new pix
       const counts = new Uint32Array(102)
       if (changed) counts[50] = 1
       store.beginAnalysis(fingerprint, fingerprint)
-      store.appendFrames(
+      store.receiveFrames(
         fingerprint,
-        [
-          {
-            startTime: 0,
-            endTime: 10,
-            sampleTime: 5,
-            status: 'compared',
-            differenceRate: changed ? 1 : 0,
-            histogram: { counts, pixelCount: 1 },
-          },
-        ],
-        1,
+        {
+          startIndex: 0,
+          frames: [
+            {
+              startTime: 0,
+              endTime: 10,
+              sampleTime: 5,
+              status: 'compared',
+              differenceRate: changed ? 1 : 0,
+              histogram: { counts, pixelCount: 1 },
+            },
+          ],
+        },
         1,
       )
       store.finishAnalysis(fingerprint, 'complete')
@@ -833,7 +842,11 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
       const state = store.getState()
       const { frames, segments, sourceFingerprint } = state
       state.beginAnalysis('interrupted', sourceFingerprint)
-      state.appendFrames('interrupted', frames.slice(0, 50), 50, frames.length)
+      state.receiveFrames(
+        'interrupted',
+        { startIndex: 0, frames: frames.slice(0, 50) },
+        frames.length,
+      )
       state.finishAnalysis('interrupted', 'partial', undefined, true)
       return { frames, segments }
     })

@@ -117,11 +117,20 @@ describe('timeline difference partitioning', () => {
       { startTime: 0, endTime: 1 },
       { startTime: 1, endTime: 2 },
     ]
-    const resume = { intervals, totalFrames: 3 }
+    const resume = { ranges: [{ startIndex: 0, intervals }], totalFrames: 3 }
     expect(matchesResumePoint(resume, [0, 1, 2, 3])).toBe(true)
     expect(matchesResumePoint(resume, [0, 0.9, 2, 3])).toBe(false)
     expect(matchesResumePoint(resume, [0, 1, 2, 3, 4])).toBe(false)
-    expect(matchesResumePoint({ ...resume, intervals: [] }, [0, 1, 2, 3])).toBe(false)
+    expect(matchesResumePoint({ ...resume, ranges: [] }, [0, 1, 2, 3])).toBe(false)
+    const disjoint = {
+      ranges: [
+        { startIndex: 0, intervals: [{ startTime: 0, endTime: 1 }] },
+        { startIndex: 2, intervals: [{ startTime: 2, endTime: 3 }] },
+      ],
+      totalFrames: 3,
+    }
+    expect(matchesResumePoint(disjoint, [0, 1, 2, 3])).toBe(true)
+    expect(matchesResumePoint(disjoint, [0, 1, 2.1, 3])).toBe(false)
   })
 
   it.each([
@@ -219,7 +228,10 @@ function startTail() {
       }
     },
   )
-  const tail = startTimelineDiffTail(request, abort.signal)
+  const committed: number[] = []
+  const tail = startTimelineDiffTail(request, abort.signal, ({ frames }) => {
+    committed.push(...frames.map((f) => f.startTime))
+  })
   function frame(
     startTime: number,
     status: TimelineDiffFrameScore['status'] = 'compared',
@@ -228,20 +240,24 @@ function startTail() {
     send({
       type: 'progress',
       jobId: 'job',
-      completedFrames: startTime + 1,
       totalFrames: 12,
-      frames: [
-        {
-          startTime,
-          endTime,
-          sampleTime: startTime + 0.5,
-          differenceRate: 0.125,
-          status,
-        },
-      ],
+      range: {
+        startIndex: startTime,
+        frames: [
+          {
+            startTime,
+            endTime,
+            sampleTime: startTime + 0.5,
+            differenceRate: 0.125,
+            status,
+          },
+        ],
+      },
     })
   }
-  return { tail, abort, frame, terminate }
+  const finish = (status: 'partial' | 'complete') =>
+    send({ type: 'finished', jobId: 'job', status })
+  return { tail, abort, frame, finish, committed, terminate }
 }
 
 describe('timeline difference tail delivery', () => {
@@ -253,36 +269,41 @@ describe('timeline difference tail delivery', () => {
   it.each(['gap', 'error', 'wrong interval'])(
     'returns only the contiguous successes before a %s for serial recovery',
     async (failure) => {
-      const { tail, frame, terminate } = startTail()
+      const { tail, frame, committed, terminate } = startTail()
       frame(5)
       frame(6)
       if (failure === 'gap') frame(8)
       else if (failure === 'wrong interval') frame(7, 'compared', 8.1)
       else frame(7, 'error')
-      expect((await tail.take()).map((f) => f.startTime)).toEqual([5, 6])
-      expect(await tail.take()).toEqual([])
+      await tail.wait()
+      expect(committed).toEqual([5, 6])
+      expect(tail.received).toBe(7)
       expect(terminate).toHaveBeenCalledOnce()
     },
   )
 
-  it('interrupts a waiting reader on cancellation and ignores late results', async () => {
-    const { tail, abort, frame, terminate } = startTail()
-    const next = tail.take()
+  it('keeps the final compared frames on cancellation and ignores late results', async () => {
+    const { tail, abort, frame, finish, committed, terminate } = startTail()
+    const settling = tail.wait()
     abort.abort()
     frame(5)
-    expect(await next).toEqual([])
+    finish('partial')
+    await settling
+    frame(6)
+    expect(committed).toEqual([5])
     expect(terminate).toHaveBeenCalledOnce()
   })
 
   it('starts a stall timeout only when the first worker needs the tail', async () => {
     vi.useFakeTimers()
-    const { tail, frame, terminate } = startTail()
+    const { tail, frame, committed, terminate } = startTail()
     await vi.advanceTimersByTimeAsync(60000)
     frame(5)
-    expect((await tail.take())[0].startTime).toBe(5)
-    const next = tail.take()
+    expect(committed).toEqual([5])
+    const next = tail.wait()
     await vi.advanceTimersByTimeAsync(5000)
-    expect(await next).toEqual([])
+    await next
+    expect(tail.failure).toBe('timeout')
     expect(terminate).toHaveBeenCalledOnce()
   })
 })

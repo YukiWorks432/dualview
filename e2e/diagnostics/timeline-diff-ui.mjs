@@ -87,7 +87,13 @@ try {
         this.addEventListener('message', ({ data }) => {
           if (data.type === 'progress') {
             state.firstResult ??= performance.now()
-            state.frames.push(...data.frames)
+            const { startIndex, frames } = data.range ?? {
+              startIndex: state.frames.length,
+              frames: data.frames,
+            }
+            frames.forEach((frame, i) => {
+              state.frames[startIndex + i] = frame
+            })
           }
           if (data.type === 'finished') state.finished = { ...data, time: performance.now() }
         })
@@ -258,7 +264,6 @@ try {
         if (!/152\.000–152\.033s.*12\.50%/.test(lane?.title ?? '')) return null
         return {
           time: performance.now(),
-          provisional: lane.title.includes('Provisional'),
         }
       },
       null,
@@ -270,7 +275,6 @@ try {
     const pair = await readPair(152)
     const diagnosis = await page.evaluate(() => window.comparisonDiagnostic)
     tailReview = {
-      provisional: observed.provisional,
       selectableMs: observed.time - diagnosis.analysisStarted,
       presentedAfterClickMs: pair.time - diagnosis.seekStart,
       mediaTimes: pair.mediaTimes,

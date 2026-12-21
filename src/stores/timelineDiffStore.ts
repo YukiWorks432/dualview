@@ -7,7 +7,7 @@ import {
   type TimelineDiffFrameScore,
   type TimelineDiffSegment,
 } from '../lib/media/timelineDiff'
-import type { TimelineDiffRange } from '../lib/media/timelineDiffParallel'
+import type { IndexRange, TimelineDiffRange } from '../lib/media/timelineDiffParallel'
 import { timelineDiffProgressPercent } from '../lib/media/timelineDiffProgress'
 
 export type TimelineDiffResolution = 'standard' | 'detailed'
@@ -34,34 +34,31 @@ interface TimelineDiffStore {
   startedAt: number
   elapsedSeconds: number | null
   previewPriorityUntil: number
-  workerTime: number | undefined
+  workerTimes: Record<number, number>
   jobId: string | null
   sourceFingerprint: string | null
+  frameTable: TimelineDiffFrameScore[]
+  comparedRanges: IndexRange[]
   frames: TimelineDiffFrameScore[]
   segments: TimelineDiffSegment[]
-  preview: Record<number, TimelineDiffRange>
-  savedTail: TimelineDiffRange | undefined
 
   setColorThreshold: (threshold: number) => void
   setResolution: (resolution: TimelineDiffResolution) => void
   setAreaThreshold: (threshold: number) => void
   beginAnalysis: (jobId: string, sourceFingerprint: string) => void
   resumeAnalysis: (jobId: string) => void
-  appendFrames: (
+  receiveFrames: (
     jobId: string,
-    frames: TimelineDiffFrameScore[],
-    completedFrames: number,
+    range: TimelineDiffRange,
     totalFrames: number,
-    workerTime?: number,
+    worker?: number,
   ) => void
-  updatePreview: (jobId: string, partition: number, range: TimelineDiffRange | null) => void
   requestCancellation: (jobId: string) => void
   finishAnalysis: (
     jobId: string,
     status: 'complete' | 'partial' | 'unsupported' | 'error',
     message?: string,
     resumable?: boolean,
-    savedTail?: TimelineDiffRange,
   ) => void
   invalidate: (message?: string) => void
   hasResult: (fingerprint: string) => boolean
@@ -70,7 +67,8 @@ interface TimelineDiffStore {
 
 type SavedResult = Pick<
   TimelineDiffStore,
-  | 'frames'
+  | 'frameTable'
+  | 'comparedRanges'
   | 'status'
   | 'message'
   | 'progress'
@@ -78,7 +76,6 @@ type SavedResult = Pick<
   | 'totalFrames'
   | 'elapsedSeconds'
   | 'canResume'
-  | 'savedTail'
 >
 
 const savedResults = new Map<string, SavedResult>()
@@ -94,7 +91,8 @@ function trimSavedResults(limit: number) {
 function saveResult(state: TimelineDiffStore) {
   const {
     sourceFingerprint,
-    frames,
+    frameTable,
+    comparedRanges,
     status,
     message,
     progress,
@@ -102,12 +100,12 @@ function saveResult(state: TimelineDiffStore) {
     totalFrames,
     elapsedSeconds,
     canResume,
-    savedTail,
   } = state
   if (!sourceFingerprint || (status !== 'complete' && !canResume)) return
   savedResults.delete(sourceFingerprint)
   savedResults.set(sourceFingerprint, {
-    frames,
+    frameTable,
+    comparedRanges,
     status,
     message,
     progress,
@@ -115,9 +113,31 @@ function saveResult(state: TimelineDiffStore) {
     totalFrames,
     elapsedSeconds,
     canResume,
-    savedTail,
   })
   trimSavedResults(maxResults)
+}
+
+function mergeRange(ranges: IndexRange[], startIndex: number, endIndex: number): IndexRange[] {
+  const start = ranges.findIndex((range) => range.endIndex >= startIndex)
+  if (start === -1) return [...ranges, { startIndex, endIndex }]
+
+  let end = start
+  while (end < ranges.length && ranges[end].startIndex <= endIndex) {
+    startIndex = Math.min(startIndex, ranges[end].startIndex)
+    endIndex = Math.max(endIndex, ranges[end].endIndex)
+    end++
+  }
+  return [...ranges.slice(0, start), { startIndex, endIndex }, ...ranges.slice(end)]
+}
+
+function buildSegments(
+  frameTable: TimelineDiffFrameScore[],
+  ranges: IndexRange[],
+  threshold: number,
+) {
+  return ranges.flatMap(({ startIndex, endIndex }) =>
+    buildTimelineDiffSegments(frameTable.slice(startIndex, endIndex), threshold),
+  )
 }
 
 function clampThreshold(value: number): number {
@@ -139,10 +159,11 @@ function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffRes
           totalFrames: 0,
           jobId: null,
           sourceFingerprint: null,
+          frameTable: [],
+          comparedRanges: [],
           frames: [],
           segments: [],
-          preview: {},
-          savedTail: undefined,
+          workerTimes: {},
         }
       : {}),
   }
@@ -161,13 +182,13 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   startedAt: 0,
   elapsedSeconds: null,
   previewPriorityUntil: 0,
-  workerTime: undefined,
   jobId: null,
   sourceFingerprint: null,
+  frameTable: [],
+  comparedRanges: [],
   frames: [],
   segments: [],
-  preview: {},
-  savedTail: undefined,
+  workerTimes: {},
 
   setResolution: (resolution) =>
     set((state) =>
@@ -178,22 +199,14 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
     set((state) => {
       const colorThreshold = Math.round(clampThreshold(threshold) * 100) / 100
       if (colorThreshold === state.colorThreshold) return state
-      const frames = state.frames.map((frame) =>
+      const frameTable = state.frameTable.map((frame) =>
         timelineDiffScoreAtThreshold(frame, colorThreshold),
       )
-      const preview = { ...state.preview }
-      for (const partition of Object.keys(preview).map(Number)) {
-        const range = preview[partition]
-        preview[partition] = {
-          ...range,
-          frames: range.frames.map((frame) => timelineDiffScoreAtThreshold(frame, colorThreshold)),
-        }
-      }
       return {
         colorThreshold,
-        frames,
-        preview,
-        segments: buildTimelineDiffSegments(frames, state.areaThreshold),
+        frameTable,
+        frames: frameTable.flat(),
+        segments: buildSegments(frameTable, state.comparedRanges, state.areaThreshold),
       }
     }),
 
@@ -203,7 +216,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       if (areaThreshold === state.areaThreshold) return state
       return {
         areaThreshold,
-        segments: buildTimelineDiffSegments(state.frames, areaThreshold),
+        segments: buildSegments(state.frameTable, state.comparedRanges, areaThreshold),
       }
     }),
 
@@ -219,13 +232,13 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       startedAt: performance.now(),
       elapsedSeconds: null,
       previewPriorityUntil: 0,
-      workerTime: undefined,
       jobId,
       sourceFingerprint,
+      frameTable: [],
+      comparedRanges: [],
       frames: [],
       segments: [],
-      preview: {},
-      savedTail: undefined,
+      workerTimes: {},
     })
   },
 
@@ -238,46 +251,40 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       startedAt: performance.now(),
       elapsedSeconds: null,
       previewPriorityUntil: 0,
-      workerTime: undefined,
+      workerTimes: {},
     }),
 
-  appendFrames: (jobId, batch, completedFrames, totalFrames, workerTime) =>
+  receiveFrames: (jobId, { startIndex, frames: batch }, totalFrames, worker = 0) =>
     set((state) => {
       if (state.jobId !== jobId) return state
-      const scored = batch.map((frame) => timelineDiffScoreAtThreshold(frame, state.colorThreshold))
-      const frames = state.frames.concat(scored)
+      const frameTable = state.frameTable.slice()
+      let completedFrames = state.completedFrames
+      for (const [offset, frame] of batch.entries()) {
+        const index = startIndex + offset
+        if (frameTable[index]) continue
+        frameTable[index] = timelineDiffScoreAtThreshold(frame, state.colorThreshold)
+        completedFrames++
+      }
+      if (completedFrames === state.completedFrames) return state
+      const comparedRanges = mergeRange(state.comparedRanges, startIndex, startIndex + batch.length)
       return {
-        frames,
-        segments: appendTimelineDiffSegments(
-          state.segments,
-          state.frames,
-          scored,
-          state.areaThreshold,
-        ),
+        frameTable,
+        comparedRanges,
+        frames: frameTable.flat(),
+        segments:
+          startIndex === state.frameTable.length
+            ? appendTimelineDiffSegments(
+                state.segments,
+                state.frames,
+                frameTable.slice(startIndex),
+                state.areaThreshold,
+              )
+            : buildSegments(frameTable, comparedRanges, state.areaThreshold),
         completedFrames,
         totalFrames,
-        workerTime,
+        workerTimes: { ...state.workerTimes, [worker]: batch[batch.length - 1].endTime },
         progress: timelineDiffProgressPercent(completedFrames, totalFrames),
       }
-    }),
-
-  updatePreview: (jobId, partition, range) =>
-    set((state) => {
-      if (state.jobId !== jobId || state.status !== 'analyzing') return state
-      const current = state.preview[partition]
-      if (!range && !current) return state
-      const preview = { ...state.preview }
-      if (range) {
-        const frames = range.frames.map((frame) =>
-          timelineDiffScoreAtThreshold(frame, state.colorThreshold),
-        )
-        preview[partition] = current
-          ? { startIndex: current.startIndex, frames: current.frames.concat(frames) }
-          : { ...range, frames }
-      } else {
-        delete preview[partition]
-      }
-      return { preview }
     }),
 
   requestCancellation: (jobId) =>
@@ -287,14 +294,13 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         : state,
     ),
 
-  finishAnalysis: (jobId, status, message, resumable = false, savedTail) =>
+  finishAnalysis: (jobId, status, message, resumable = false) =>
     set((state) => {
       if (state.jobId !== jobId) return state
       const canResume =
         status === 'partial' &&
         resumable &&
-        state.frames.length > 0 &&
-        state.frames.length === state.completedFrames &&
+        state.completedFrames > 0 &&
         state.completedFrames < state.totalFrames &&
         state.frames.every((frame) => frame.status === 'compared')
 
@@ -304,8 +310,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         canResume,
         message: message ?? null,
         jobId: null,
-        preview: {},
-        savedTail: status === 'partial' && resumable ? savedTail : undefined,
+        workerTimes: {},
         progress: status === 'complete' ? 100 : state.progress,
         elapsedSeconds: status === 'complete' ? (performance.now() - state.startedAt) / 1000 : null,
       }
@@ -325,10 +330,11 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         totalFrames: 0,
         jobId: null,
         sourceFingerprint: null,
+        frameTable: [],
+        comparedRanges: [],
         frames: [],
         segments: [],
-        preview: {},
-        savedTail: undefined,
+        workerTimes: {},
       }
     }),
 
@@ -340,16 +346,17 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
     savedResults.delete(fingerprint)
     if (get().sourceFingerprint !== fingerprint) saveResult(get())
     set((state) => {
-      const frames = result.frames.map((frame) =>
+      const frameTable = result.frameTable.map((frame) =>
         timelineDiffScoreAtThreshold(frame, state.colorThreshold),
       )
       return {
         ...result,
-        frames,
+        frameTable,
+        frames: frameTable.flat(),
         sourceFingerprint: fingerprint,
-        segments: buildTimelineDiffSegments(frames, state.areaThreshold),
+        segments: buildSegments(frameTable, result.comparedRanges, state.areaThreshold),
         jobId: null,
-        preview: {},
+        workerTimes: {},
       }
     })
     return true

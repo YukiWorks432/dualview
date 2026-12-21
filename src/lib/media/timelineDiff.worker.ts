@@ -7,7 +7,6 @@ import {
   collectTimelineDiffEventTimes,
   findFrameAtMediaTime,
   timelineDiffHistogramRate,
-  timelineDiffScoreAtThreshold,
   type FrameTiming,
   type TimelineDiffFrameScore,
 } from './timelineDiff'
@@ -21,7 +20,6 @@ import {
   planTimelineDiff,
   matchesResumePoint,
   type ResumePoint,
-  type TimelineDiffRange,
   startTimelineDiffTail,
   type SourceMetadata,
   type TailRequest,
@@ -526,28 +524,6 @@ async function drawBatchPair(
   }
 }
 
-function validateSavedTail(
-  range: TimelineDiffRange | undefined,
-  times: number[],
-  firstIndex: number,
-  request: TimelineDiffRequest,
-): TimelineDiffRange | undefined {
-  if (!range || range.startIndex < firstIndex || !range.frames.length) return undefined
-  return range.frames.every((frame, i) => {
-    const index = range.startIndex + i
-    return (
-      frame.startTime === times[index] &&
-      frame.endTime === times[index + 1] &&
-      frame.status === 'compared' &&
-      frame.clipAId === request.clipsA[0]?.id &&
-      frame.clipBId === request.clipsB[0]?.id &&
-      frame.histogram !== undefined
-    )
-  })
-    ? range
-    : undefined
-}
-
 async function analyze(
   message: Extract<WorkerRequest, { type: 'analyze' | 'tail' }>,
   signal: AbortSignal,
@@ -568,10 +544,7 @@ async function analyze(
     : undefined
   const childProfiles: TimelineDiffProfile[] = []
   function stopTails() {
-    for (const [partition, tail] of tails.splice(0).entries()) {
-      tail.stop()
-      if (request.previewTail) post({ type: 'preview', jobId, partition, range: null })
-    }
+    for (const tail of tails.splice(0)) tail.stop()
   }
   const sources = new Map(request.sources.map((source) => [source.id, source]))
   const mediaIds = new Set([...request.clipsA, ...request.clipsB].map((clip) => clip.mediaId))
@@ -580,14 +553,13 @@ async function analyze(
   let resumable = !!resume
   let tailFrames = 0
   let reusedFrames = 0
-  let savedTail: TimelineDiffRange | undefined
   let fallback: { reason: string; index: number } | undefined
-  let completedFrames = 0
+  let processedFrames = 0
   let totalFrames = 0
   let eventTimes: number[] = []
   let batch: TimelineDiffFrameScore[] = []
   let lastProgressAt = Date.now()
-  let workerTime: number | undefined
+  let batchStart = 0
   let outcome: Extract<TimelineDiffWorkerResponse, { type: 'finished' }>
 
   const flushProgress = () => {
@@ -595,10 +567,8 @@ async function analyze(
     post({
       type: 'progress',
       jobId,
-      completedFrames,
       totalFrames,
-      frames: batch,
-      workerTime,
+      range: { startIndex: batchStart, frames: batch },
     })
     batch = []
     lastProgressAt = Date.now()
@@ -630,9 +600,13 @@ async function analyze(
   }
 
   function appendScore(index: number, score: TimelineDiffFrameScore) {
+    if (message.type === 'tail' && score.status !== 'compared') {
+      throw new Error(score.reason ?? 'Parallel frame comparison failed')
+    }
+    if (index !== batchStart + batch.length) flushProgress()
+    if (batch.length === 0) batchStart = index
     batch.push(score)
-    workerTime = score.endTime
-    completedFrames = index + 1
+    processedFrames++
   }
 
   async function flushPending() {
@@ -713,6 +687,7 @@ async function analyze(
     if (request.clipsA.length === 0 || request.clipsB.length === 0) {
       throw new UnsupportedMediaError('Add video clips to both A and B tracks before analysis')
     }
+
     // 後半 Worker へも同じ組数を渡し、判定のためのコンテキストを増やさない。
     request.readbackBatchSize ??=
       !request.readback &&
@@ -743,38 +718,41 @@ async function analyze(
           )
     totalFrames = Math.max(0, eventTimes.length - 1)
 
-    const firstIndex =
-      message.type === 'tail' ? message.startIndex : (resume?.intervals.length ?? 0)
     if (resume && !matchesResumePoint(resume, eventTimes)) {
       throw new StaleResumeError('The frame timing changed. Run a new analysis.')
     }
+    // 保存済み区間と子Workerの確定済み区間を、同じ表で走査対象から除く。
+    const finished = new Uint8Array(totalFrames)
+    for (const { startIndex, intervals } of resume?.ranges ?? []) {
+      finished.fill(1, startIndex, startIndex + intervals.length)
+      reusedFrames += intervals.length
+    }
+    const firstIndex =
+      message.type === 'tail' ? message.startIndex : Math.max(0, finished.indexOf(0))
     const plan =
       message.type === 'analyze'
         ? planTimelineDiff(request, metadataByMediaId, eventTimes, firstIndex)
         : null
     resumable = plan !== null
-    savedTail = resumable
-      ? validateSavedTail(resume?.savedTail, eventTimes, firstIndex, request)
-      : undefined
     if (resume && !resumable) {
       throw new StaleResumeError('The frame timing changed. Run a new analysis.')
     }
     const endIndex = message.type === 'tail' ? (message.endIndex ?? totalFrames) : totalFrames
     if (profile) profile.metadataMs = performance.now() - metadataStart
-    completedFrames = firstIndex
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
     let split = plan?.split ?? null
-    const secondSplit = savedTail ? undefined : plan?.secondSplit
-    if (savedTail) {
-      // 後半の未解析部分だけを別Workerに渡せる最初の共通キーを探す。
-      const a = metadataByMediaId.get(request.clipsA[0].mediaId)?.avcKeyTimes
-      const b = metadataByMediaId.get(request.clipsB[0].mediaId)?.avcKeyTimes
+    const secondSplit = resume ? undefined : plan?.secondSplit
+    const resumedTailStart = split !== null && firstIndex < split && Boolean(finished[split])
+    if (split !== null && resumedTailStart) {
+      // 保存済み範囲の直後に共通キーがある場合は、そこから後半を分担する。
+      const next = finished.indexOf(0, split)
       split = null
-      const next = savedTail.startIndex + savedTail.frames.length
-      if (request.parallel && a && b && request.duration - eventTimes[next] >= 10) {
-        for (let index = next; index < totalFrames; index++) {
+      if (next !== -1 && request.duration - eventTimes[next] >= 10) {
+        const a = metadataByMediaId.get(request.clipsA[0].mediaId)?.avcKeyTimes
+        const b = metadataByMediaId.get(request.clipsB[0].mediaId)?.avcKeyTimes
+        for (let index = next; index < totalFrames && !finished[index]; index++) {
           if (eventTimes[index] - eventTimes[next] > 1) break
-          if (a.has(eventTimes[index]) && b.has(eventTimes[index])) {
+          if (a?.has(eventTimes[index]) && b?.has(eventTimes[index])) {
             split = index
             break
           }
@@ -786,7 +764,7 @@ async function analyze(
       firstIndex < split &&
       navigator.hardwareConcurrency >= (secondSplit === undefined ? 4 : 6) &&
       (memory === undefined || memory > 4)
-    if (message.type === 'analyze' && request.parallel && !canSplit && !savedTail) {
+    if (message.type === 'analyze' && request.parallel && !canSplit) {
       fallback = {
         reason: split === null ? 'ineligible' : firstIndex >= split ? 'past-split' : 'device',
         index: firstIndex,
@@ -806,49 +784,26 @@ async function analyze(
         }
       }
       assertNotCancelled(jobId)
-      if (savedTail?.startIndex === index) {
-        await disposeWorkspace()
-        assertNotCancelled(jobId)
-        flushProgress()
-        workerTime = undefined
-        reusedFrames = savedTail.frames.length
-        completedFrames = index + reusedFrames
-        batch = savedTail.frames.map((frame) =>
-          timelineDiffScoreAtThreshold(frame, request.colorThreshold),
-        )
-        savedTail = undefined
-        flushProgress()
-        index = completedFrames - 1
-        continue
-      }
       if (tails.length && index === split) {
         await disposeWorkspace()
         flushProgress()
-        workerTime = undefined
-        for (const [part, tail] of tails.entries()) {
-          const limit = (part === 0 ? secondSplit : undefined) ?? totalFrames
-          while (index < limit) {
-            const waitStart = profile ? performance.now() : 0
-            const frames = await tail.take()
-            if (profile) profile.tailWaitMs += performance.now() - waitStart
-            assertNotCancelled(jobId)
-            if (frames.length === 0) break
-            tailFrames += frames.length
-            index += frames.length
-            completedFrames = index
-            batch = frames
-            flushProgress()
-          }
-          if (profile && index === limit) await tail.take()
-          assertNotCancelled(jobId)
+        const waitStart = profile ? performance.now() : 0
+        await Promise.all(tails.map((tail) => tail.wait()))
+        if (profile) profile.tailWaitMs += performance.now() - waitStart
+        assertNotCancelled(jobId)
+        for (const tail of tails) {
           if (tail.profile) childProfiles.push(...tail.profile)
-          if (index < limit) {
-            fallback = { reason: tail.failure ?? 'incomplete', index }
-            break
-          }
+          if (!fallback && tail.failure) fallback = { reason: tail.failure, index: tail.received }
         }
         stopTails()
-        if (index >= endIndex) break
+      }
+      if (finished[index]) {
+        await disposeWorkspace()
+        flushProgress()
+        const next = finished.indexOf(0, index)
+        const limit = tails.length && split !== null && index < split ? split : endIndex
+        index = (next === -1 ? limit : Math.min(next, limit)) - 1
+        continue
       }
       const startTime = eventTimes[index]
       const endTime = eventTimes[index + 1]
@@ -1020,13 +975,18 @@ async function analyze(
               canStartTail(
                 pair,
                 metadataA.frames[start].timestamp,
-                secondSplit !== undefined || savedTail !== undefined,
+                secondSplit !== undefined || resumedTailStart,
               ),
             ),
           )
           assertNotCancelled(jobId)
           if (valid.every(Boolean)) {
             for (const [part, startIndex] of starts.entries()) {
+              const covered = finished.indexOf(1, startIndex)
+              const tailEnd = Math.min(
+                starts[part + 1] ?? endIndex,
+                covered < 0 ? endIndex : covered,
+              )
               tails.push(
                 startTimelineDiffTail(
                   {
@@ -1036,12 +996,14 @@ async function analyze(
                     metadata: metadataByMediaId,
                     eventTimes,
                     startIndex,
-                    endIndex: starts[part + 1],
+                    endIndex: tailEnd,
                   },
                   signal,
-                  request.previewTail
-                    ? (range) => post({ type: 'preview', jobId, partition: part, range })
-                    : undefined,
+                  (range) => {
+                    finished.fill(1, range.startIndex, range.startIndex + range.frames.length)
+                    tailFrames += range.frames.length
+                    post({ type: 'progress', jobId, range, totalFrames, worker: part + 1 })
+                  },
                 ),
               )
             }
@@ -1070,16 +1032,17 @@ async function analyze(
       reusedFrames,
       profile: profile ? [profile, ...childProfiles] : undefined,
       fallback,
-      message: `Compared ${completedFrames} timeline intervals. Unavailable intervals remain marked in the lane.`,
+      message: `Compared ${processedFrames + tailFrames + reusedFrames} timeline intervals. Unavailable intervals remain marked in the lane.`,
     }
   } catch (error) {
     if (error instanceof CancelledAnalysisError || isCancelled(jobId)) {
+      flushProgress()
+      await Promise.all(tails.map((tail) => tail.wait()))
       outcome = {
         type: 'finished',
         jobId,
         status: 'partial',
         resumable,
-        savedTail: savedTail ?? (tails.length === 1 ? tails[0].savedRange : undefined),
         message: 'Analysis cancelled. Results cover the inspected portion only.',
       }
     } else if (error instanceof StaleResumeError) {

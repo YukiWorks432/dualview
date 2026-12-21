@@ -14,7 +14,6 @@ export interface TimelineDiffRequest {
   frequentReadback?: boolean
   readback?: 'individual' | 'paired' | 'packed'
   readbackBatchSize?: number
-  previewTail?: boolean
   diagnosticThreeWay?: boolean
   balanceResume?: boolean
   profile?: boolean
@@ -35,23 +34,18 @@ export interface SourceMetadata {
   unsupportedReason?: string
 }
 
+export interface IndexRange {
+  startIndex: number
+  endIndex: number
+}
+
 export interface TimelineDiffRange {
   startIndex: number
   frames: TimelineDiffFrameScore[]
 }
 
-export function unconfirmedTimelineDiffFrames(
-  preview: Record<number, TimelineDiffRange>,
-  completedFrames: number,
-): TimelineDiffFrameScore[] {
-  return Object.values(preview).flatMap(({ startIndex, frames }) =>
-    frames.slice(Math.max(0, completedFrames - startIndex)),
-  )
-}
-
 export interface ResumePoint {
-  savedTail?: TimelineDiffRange
-  intervals: TimelineDiffFrameInterval[]
+  ranges: { startIndex: number; intervals: TimelineDiffFrameInterval[] }[]
   totalFrames: number
 }
 
@@ -80,16 +74,9 @@ export type TimelineDiffWorkerResponse =
   | {
       type: 'progress'
       jobId: string
-      completedFrames: number
       totalFrames: number
-      frames: TimelineDiffFrameScore[]
-      workerTime?: number
-    }
-  | {
-      type: 'preview'
-      jobId: string
-      partition: number
-      range: TimelineDiffRange | null
+      range: TimelineDiffRange
+      worker?: number
     }
   | {
       type: 'finished'
@@ -101,7 +88,6 @@ export type TimelineDiffWorkerResponse =
       profile?: TimelineDiffProfile[]
       tailFrames?: number
       reusedFrames?: number
-      savedTail?: TimelineDiffRange
       fallback?: { reason: string; index: number }
       message?: string
     }
@@ -198,45 +184,53 @@ export function planTimelineDiff(
 }
 
 export function matchesResumePoint(resume: ResumePoint, times: readonly number[]): boolean {
-  return (
-    resume.totalFrames === times.length - 1 &&
-    resume.intervals.length > 0 &&
-    resume.intervals.length < resume.totalFrames &&
-    resume.intervals.every(
-      (frame, i) => frame.startTime === times[i] && frame.endTime === times[i + 1],
+  if (resume.totalFrames !== times.length - 1 || !resume.ranges.length) return false
+  let end = 0
+  let count = 0
+  for (const { startIndex, intervals } of resume.ranges) {
+    if (startIndex < end || !intervals.length) return false
+    if (
+      !intervals.every(
+        (frame, i) =>
+          frame.startTime === times[startIndex + i] && frame.endTime === times[startIndex + i + 1],
+      )
     )
-  )
+      return false
+    end = startIndex + intervals.length
+    count += intervals.length
+  }
+  return count < resume.totalFrames
 }
 
-// 後半が先に進んでも画素は渡さず、前半が追いつくまで評価値だけを保留する。
-// 起動失敗やデコーダー不足では、確定していない区間を親が引き取る。
+// 子Workerの検証済み区間はその場で確定する。途中で失敗しても、未通知の区間だけを親が引き取る。
 export function startTimelineDiffTail(
   request: TailRequest,
   signal: AbortSignal,
-  onPreview?: (range: TimelineDiffRange | null) => void,
+  onFrames: (range: TimelineDiffRange) => void,
 ) {
   const worker = new Worker(self.location.href, { type: 'module' })
+  const endIndex = request.endIndex ?? request.eventTimes.length - 1
   let closed = false
   let received = request.startIndex
-  let pending: TimelineDiffFrameScore[] = []
-  let offset = 0
   let wake: (() => void) | undefined
-
   let failure: string | undefined
   let profile: TimelineDiffProfile[] | undefined
 
   function stop() {
     if (closed) return
     closed = true
-    signal.removeEventListener('abort', stop)
+    signal.removeEventListener('abort', cancel)
     worker.terminate()
     wake?.()
   }
 
   function fail(reason: string) {
     failure = reason
-    onPreview?.(null)
     stop()
+  }
+
+  function cancel() {
+    worker.postMessage({ type: 'cancel', jobId: request.jobId })
   }
 
   worker.onmessage = ({ data }: MessageEvent<TimelineDiffWorkerResponse>) => {
@@ -244,15 +238,16 @@ export function startTimelineDiffTail(
     if (data.type === 'finished') {
       profile = data.profile
       if (data.status !== 'complete') fail(data.status)
+      else if (received !== endIndex) fail('incomplete')
       else stop()
       return
     }
+    const { startIndex, frames } = data.range
     if (
-      data.type !== 'progress' ||
       data.totalFrames !== request.eventTimes.length - 1 ||
-      data.completedFrames > (request.endIndex ?? request.eventTimes.length - 1) ||
-      data.completedFrames !== received + data.frames.length ||
-      data.frames.some(
+      startIndex !== received ||
+      received + frames.length > endIndex ||
+      frames.some(
         (frame, i) =>
           frame.status !== 'compared' ||
           frame.startTime !== request.eventTimes[received + i] ||
@@ -262,9 +257,8 @@ export function startTimelineDiffTail(
       fail('invalid-progress')
       return
     }
-    onPreview?.({ startIndex: received, frames: data.frames })
-    received = data.completedFrames
-    pending.push(...data.frames)
+    onFrames(data.range)
+    received += frames.length
     wake?.()
   }
   worker.onerror = (event) => {
@@ -272,41 +266,29 @@ export function startTimelineDiffTail(
     fail('worker-error')
   }
   worker.onmessageerror = () => fail('message-error')
-  signal.addEventListener('abort', stop)
+  signal.addEventListener('abort', cancel)
   try {
     worker.postMessage(request)
   } catch {
     fail('startup')
   }
 
-  async function take() {
-    if (!closed && !pending.length) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => fail('timeout'), 5000)
-        wake = () => {
-          clearTimeout(timer)
-          wake = undefined
-          resolve()
-        }
-      })
-    }
-    const frames = pending.slice(offset, offset + 1024)
-    offset += frames.length
-    if (offset === pending.length) {
-      pending = []
-      offset = 0
-    }
-    return frames
-  }
   return {
     stop,
-    take,
-    get savedRange(): TimelineDiffRange | undefined {
-      if (failure || offset === pending.length) return undefined
-      return {
-        startIndex: received - pending.length + offset,
-        frames: pending.slice(offset),
+    async wait() {
+      while (!closed) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => fail('timeout'), 5000)
+          wake = () => {
+            clearTimeout(timer)
+            wake = undefined
+            resolve()
+          }
+        })
       }
+    },
+    get received() {
+      return received
     },
     get profile() {
       return profile
