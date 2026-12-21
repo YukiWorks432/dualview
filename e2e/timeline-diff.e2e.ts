@@ -733,6 +733,66 @@ test('measures both resolutions on long high-resolution video and preserves lane
     .toBeGreaterThan(0)
 })
 
+test('repaints a completed lane when restoring the other resolution at a new pixel threshold', async ({
+  page,
+}) => {
+  await page.route('**/restore-lane.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }),
+  )
+  await page.goto('/restore-lane.html')
+  await page.evaluate(async () => {
+    const { mountTimelineDiffProgressFixture, useTimelineDiffStore } =
+      await import('/e2e/timelineDiffProgressFixture.tsx')
+    mountTimelineDiffProgressFixture()
+    const store = useTimelineDiffStore.getState()
+    const finish = (fingerprint: string, changed: boolean) => {
+      const counts = new Uint32Array(102)
+      if (changed) counts[50] = 1
+      store.beginAnalysis(fingerprint, fingerprint)
+      store.appendFrames(
+        fingerprint,
+        [
+          {
+            startTime: 0,
+            endTime: 10,
+            sampleTime: 5,
+            status: 'compared',
+            differenceRate: changed ? 1 : 0,
+            histogram: { counts, pixelCount: 1 },
+          },
+        ],
+        1,
+        1,
+      )
+      store.finishAnalysis(fingerprint, 'complete')
+    }
+    finish('standard', false)
+    store.setResolution('detailed')
+    finish('full', true)
+    store.setColorThreshold(0.3)
+  })
+
+  const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
+  const showsHighlight = () =>
+    lane.evaluate((canvas: HTMLCanvasElement) => {
+      const [red, green] = canvas.getContext('2d')!.getImageData(canvas.width / 2, 5, 1, 1).data
+      return red > green * 1.5
+    })
+  const next = page.getByRole('button', { name: 'Next highlighted interval' })
+  await expect(next).toBeEnabled()
+  await expect.poll(showsHighlight).toBe(true)
+
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/e2e/timelineDiffProgressFixture.tsx')
+    const store = useTimelineDiffStore.getState()
+    store.setResolution('standard')
+    store.restoreResult('standard')
+  })
+  await expect(page.getByText('Complete', { exact: true })).toBeVisible()
+  await expect(next).toBeDisabled()
+  await expect.poll(showsHighlight).toBe(false)
+})
+
 test('resumes an unchanged prefix, keeps a highlight spanning the cut and invalidates edited inputs', async ({
   page,
 }) => {
