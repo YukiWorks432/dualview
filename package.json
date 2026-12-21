@@ -38,14 +38,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@base-ui/react": "^1.9.0",
+    "@base-ui/react": "^1.10.0",
     "@mediabunny/prores": "^1.66.8",
     "@tailwindcss/vite": "^4.3.5",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "gif.js-upgrade": "^0.2.1",
     "jspdf": "^4.2.1",
-    "lucide-react": "^1.92.0",
+    "lucide-react": "^1.94.0",
     "mediabunny": "^1.66.8",
     "pixelmatch": "^8.0.0",
     "react": "^19.3.1",
