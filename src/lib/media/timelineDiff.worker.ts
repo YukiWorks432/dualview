@@ -53,6 +53,7 @@ interface PairWorkspace {
   readback: TimelineDiffRequest['readback']
   packed: OffscreenCanvasRenderingContext2D | null
   batched: OffscreenCanvasRenderingContext2D | null
+  batchContextLost: boolean
   setPackedOffset?: (offset: number) => void
 }
 
@@ -329,7 +330,7 @@ async function createPairWorkspace(
           )
         : null
     const packed = scale?.packed ?? null
-    return {
+    const pair: PairWorkspace = {
       clipA,
       clipB,
       a: createFrameReader(
@@ -355,10 +356,19 @@ async function createPairWorkspace(
       readback: aligned && scale ? readback : 'individual',
       packed,
       batched,
+      batchContextLost: false,
       setPackedOffset: packed ? scale?.setPackedOffset : undefined,
       width: size.width,
       height: size.height,
     }
+    batched?.canvas.addEventListener(
+      'contextlost',
+      () => {
+        pair.batchContextLost = true
+      },
+      { once: true },
+    )
+    return pair
   } catch (error) {
     openedA.input.dispose()
     openedB.input.dispose()
@@ -511,8 +521,7 @@ async function drawBatchPair(
     if (frame.pixels) {
       surface.putImageData(new ImageData(frame.pixels.data, width, height), 0, destinationY)
     } else if ('canvas' in frame && frame.canvas !== surface.canvas) {
-      const sourceY = frame.canvas === packed?.canvas ? side * height : 0
-      surface.drawImage(frame.canvas, 0, sourceY, width, height, 0, destinationY, width, height)
+      surface.drawImage(frame.canvas, 0, destinationY)
     }
   }
 }
@@ -634,11 +643,18 @@ async function analyze(
     const start = profile ? performance.now() : 0
     let data: Uint8ClampedArray<ArrayBuffer>
     try {
-      if (batched.isContextLost()) throw new Error('Batch readback canvas was lost')
+      if (pair.batchContextLost || batched.isContextLost()) {
+        throw new Error('Batch readback canvas was lost')
+      }
       data = batched.getImageData(0, 0, width, height * 2 * pending.length).data
+      if (pair.batchContextLost) throw new Error('Batch readback canvas was lost')
     } catch {
       // 共有面を失った場合は、保留した分だけ時刻指定の取得でやり直す。
       pair.batched = null
+      if (tails.length) {
+        fallback = { reason: 'parent-error', index: pending[0].index }
+        stopTails()
+      }
       for (const { index, a, b } of pending.splice(0)) {
         assertNotCancelled(jobId)
         try {
