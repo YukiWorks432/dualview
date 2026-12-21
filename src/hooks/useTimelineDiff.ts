@@ -52,14 +52,12 @@ function copyClip(clip: TimelineClip): TimelineClip {
   return { ...clip }
 }
 
-function buildSnapshot(settings?: {
-  colorThreshold: number
-  resolution: TimelineDiffResolution
-}): TimelineDiffSnapshot {
+function buildSnapshot(
+  resolution = useTimelineDiffStore.getState().resolution,
+): TimelineDiffSnapshot {
   const timeline = useTimelineStore.getState()
   const mediaFiles = useMediaStore.getState().files
   const projectId = usePersistenceStore.getState().currentProjectId
-  const analysis = settings ?? useTimelineDiffStore.getState()
   const clipsA = timeline.tracks.find((track) => track.type === 'a')?.clips.map(copyClip) ?? []
   const clipsB = timeline.tracks.find((track) => track.type === 'b')?.clips.map(copyClip) ?? []
   const usedMediaIds = new Set([...clipsA, ...clipsB].map((clip) => clip.mediaId))
@@ -91,8 +89,7 @@ function buildSnapshot(settings?: {
       source.file.lastModified,
       source.hasAlpha,
     ]),
-    colorThreshold: analysis.colorThreshold,
-    resolution: analysis.resolution,
+    resolution,
   })
 
   return {
@@ -107,8 +104,8 @@ function buildSnapshot(settings?: {
       clipsA,
       clipsB,
       sources,
-      colorThreshold: analysis.colorThreshold,
-      resolution: analysis.resolution,
+      colorThreshold: useTimelineDiffStore.getState().colorThreshold,
+      resolution,
     },
   }
 }
@@ -273,11 +270,8 @@ export function resumeTimelineDiffAnalysis(): void {
   startTimelineDiffAnalysisJob(true)
 }
 
-export function canRestoreTimelineDiffSettings(
-  colorThreshold: number,
-  resolution: TimelineDiffResolution,
-): boolean {
-  const { fingerprint } = buildSnapshot({ colorThreshold, resolution })
+export function canRestoreTimelineDiffSettings(resolution: TimelineDiffResolution): boolean {
+  const { fingerprint } = buildSnapshot(resolution)
   return useTimelineDiffStore.getState().hasResult(fingerprint)
 }
 
@@ -350,10 +344,7 @@ export function useTimelineDiffLifecycle(): void {
       if (state.currentProjectId !== previous.currentProjectId) refreshFingerprint()
     })
     const unsubscribeSettings = useTimelineDiffStore.subscribe((state, previous) => {
-      if (
-        state.colorThreshold !== previous.colorThreshold ||
-        state.resolution !== previous.resolution
-      ) {
+      if (state.resolution !== previous.resolution) {
         refreshFingerprint()
         return
       }

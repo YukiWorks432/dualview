@@ -44,24 +44,21 @@ function statusLabel(status: string): string {
 export function TimelineDiffControls() {
   const tracks = useTimelineStore((state) => state.tracks)
   const canResume = useTimelineDiffStore((state) => state.canResume)
-  const activeColor = useTimelineDiffStore((state) => state.colorThreshold)
+  const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
+  const setColorThreshold = useTimelineDiffStore((state) => state.setColorThreshold)
   const activeResolution = useTimelineDiffStore((state) => state.resolution)
   const fingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
   const [draft, setDraft] = useState<{
     fingerprint: string
-    color: number
     resolution: TimelineDiffResolution
   } | null>(null)
-  // プロジェクト・素材・設定が切り替わったら候補を破棄する。
   if (draft && draft.fingerprint !== fingerprint) setDraft(null)
-  const currentDraft = draft?.fingerprint === fingerprint ? draft : null
-  const colorThreshold = currentDraft?.color ?? activeColor
-  const resolution = currentDraft?.resolution ?? activeResolution
-  const changed = colorThreshold !== activeColor || resolution !== activeResolution
-  const willRestore = changed && canRestoreTimelineDiffSettings(colorThreshold, resolution)
-  const updateDraft = (color: number, resolution: TimelineDiffResolution) => {
-    if (fingerprint) setDraft({ fingerprint, color, resolution })
-    else useTimelineDiffStore.getState().applySettings(color, resolution)
+  const resolution = draft?.fingerprint === fingerprint ? draft.resolution : activeResolution
+  const changed = resolution !== activeResolution
+  const willRestore = changed && canRestoreTimelineDiffSettings(resolution)
+  const updateResolution = (resolution: TimelineDiffResolution) => {
+    if (fingerprint) setDraft({ fingerprint, resolution })
+    else useTimelineDiffStore.getState().setResolution(resolution)
   }
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const setAreaThreshold = useTimelineDiffStore((state) => state.setAreaThreshold)
@@ -190,7 +187,7 @@ export function TimelineDiffControls() {
         )}
         <label
           className="flex items-center gap-1 text-text-muted"
-          title="Pixel color threshold. Apply to analyze or restore a matching result."
+          title="Pixel color threshold. Updates existing results immediately."
         >
           Pixel{' '}
           <Slider
@@ -199,7 +196,7 @@ export function TimelineDiffControls() {
             max={1}
             step={0.01}
             value={colorThreshold}
-            onChange={(event) => updateDraft(Number(event.target.value), resolution)}
+            onChange={(event) => setColorThreshold(Number(event.target.value))}
             className="w-14 shrink-0"
           />
           <span className="w-7 text-text-secondary">{colorThreshold.toFixed(2)}</span>
@@ -228,7 +225,7 @@ export function TimelineDiffControls() {
           <Select
             aria-label="Analysis resolution"
             value={resolution}
-            onValueChange={(value) => updateDraft(colorThreshold, value as TimelineDiffResolution)}
+            onValueChange={(value) => updateResolution(value as TimelineDiffResolution)}
             options={[
               { value: 'standard', label: '640 px' },
               { value: 'detailed', label: 'Full' },
@@ -239,8 +236,7 @@ export function TimelineDiffControls() {
         {changed && (
           <>
             <span className="text-text-secondary">
-              Applied: {activeColor.toFixed(2)} ·{' '}
-              {activeResolution === 'standard' ? '640 px' : 'Full'}
+              Applied: {activeResolution === 'standard' ? '640 px' : 'Full'}
             </span>
             <button
               type="button"
@@ -248,7 +244,7 @@ export function TimelineDiffControls() {
               className="surface-control ui-radius-sm border px-1.5 disabled:opacity-40"
               onClick={() => {
                 setDraft(null)
-                useTimelineDiffStore.getState().applySettings(colorThreshold, resolution)
+                useTimelineDiffStore.getState().setResolution(resolution)
                 if (!willRestore) startTimelineDiffAnalysis()
               }}
             >

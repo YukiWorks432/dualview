@@ -29,7 +29,7 @@ describe('timeline difference session results', () => {
     expect(useTimelineDiffStore.getState().frames).toHaveLength(1)
     expect(useTimelineDiffStore.getState().segments).toHaveLength(1)
 
-    useTimelineDiffStore.getState().applySettings(0.2, 'standard')
+    useTimelineDiffStore.getState().setResolution('detailed')
 
     expect(useTimelineDiffStore.getState().status).toBe('stale')
     expect(useTimelineDiffStore.getState().frames).toHaveLength(0)
@@ -104,6 +104,53 @@ it('does not show 100 percent until the worker confirms completion', () => {
   expect(useTimelineDiffStore.getState().progress).toBe(99)
   useTimelineDiffStore.getState().finishAnalysis('long-comparison', 'complete')
   expect(useTimelineDiffStore.getState().progress).toBe(100)
+})
+
+it('scores confirmed, provisional and restored results at the current pixel threshold', () => {
+  const store = useTimelineDiffStore.getState()
+  store.setColorThreshold(0.1)
+  store.setAreaThreshold(0.2)
+  store.beginAnalysis('live', 'live-input')
+  const counts = new Uint32Array(102)
+  counts[20] = 1
+  counts[31] = 1
+  const first = {
+    startTime: 0,
+    endTime: 1,
+    sampleTime: 0.5,
+    status: 'compared' as const,
+    differenceRate: 0.5,
+    histogram: { counts, pixelCount: 4 },
+    clipAId: 'a',
+    clipBId: 'b',
+  }
+  const second = { ...first, startTime: 1, endTime: 2, sampleTime: 1.5 }
+  store.appendFrames('live', [first], 1, 2)
+  store.updatePreview('live', 0, { startIndex: 1, frames: [second] })
+  store.setColorThreshold(0.306)
+  expect(useTimelineDiffStore.getState()).toMatchObject({
+    jobId: 'live',
+    status: 'analyzing',
+    colorThreshold: 0.31,
+    frames: [{ differenceRate: 0 }],
+    preview: { 0: { frames: [{ differenceRate: 0 }] } },
+    segments: [],
+  })
+  store.appendFrames('live', [second], 2, 2)
+  store.finishAnalysis('live', 'complete')
+  expect(useTimelineDiffStore.getState().frames.map((frame) => frame.differenceRate)).toEqual([
+    0, 0,
+  ])
+  store.invalidate()
+  store.setColorThreshold(0.304)
+  expect(store.restoreResult('live-input')).toBe(true)
+  expect(useTimelineDiffStore.getState()).toMatchObject({
+    status: 'complete',
+    colorThreshold: 0.3,
+    frames: [{ differenceRate: 0.25 }, { differenceRate: 0.25 }],
+    segments: [{ startTime: 0, endTime: 2, maxDifferenceRate: 0.25 }],
+  })
+  store.setColorThreshold(0.1)
 })
 
 it('retains the five most recently used results and applies the current area threshold on restore', () => {

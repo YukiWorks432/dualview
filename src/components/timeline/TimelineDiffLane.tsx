@@ -73,12 +73,19 @@ function statusLabel(status: string): string {
 
 export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLaneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const lastDrawRef = useRef({ key: '', frameCount: 0, hasPreview: false })
+  const lastDrawRef = useRef({
+    key: '',
+    sourceFingerprint: null as string | null,
+    frameCount: 0,
+    hasPreview: false,
+  })
   const pixelKindsRef = useRef(new Uint8Array(0))
   const releasedPointer = useRef<ReturnType<typeof pointerPosition> | null>(null)
   const currentTime = usePlaybackStore((state) => state.currentTime)
   const seek = usePlaybackStore((state) => state.seek)
   const [pointer, setPointer] = useState<{ x: number; width: number; pixels: number } | null>(null)
+  const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
+  const sourceFingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const status = useTimelineDiffStore((state) => state.status)
   const frames = useTimelineDiffStore((state) => state.frames)
@@ -157,10 +164,19 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
       const height = 34
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const pixelWidth = Math.max(1, Math.min(32768, Math.ceil(width * dpr)))
-      const key = [width, dpr, duration, pixelsPerSecond, areaThreshold, status].join(':')
+      const key = [
+        width,
+        dpr,
+        duration,
+        pixelsPerSecond,
+        colorThreshold,
+        areaThreshold,
+        status,
+      ].join(':')
       const previous = lastDrawRef.current
       const needsFullDraw =
         previous.key !== key ||
+        previous.sourceFingerprint !== sourceFingerprint ||
         frames.length < previous.frameCount ||
         previous.hasPreview ||
         provisional.length > 0
@@ -266,14 +282,28 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         context.fillText(emptyMessage, pixelWidth / 2, 21)
       }
 
-      lastDrawRef.current = { key, frameCount: frames.length, hasPreview: provisional.length > 0 }
+      lastDrawRef.current = {
+        key,
+        sourceFingerprint,
+        frameCount: frames.length,
+        hasPreview: provisional.length > 0,
+      }
     }
 
     draw()
     const observer = new ResizeObserver(draw)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [areaThreshold, duration, frames, pixelsPerSecond, provisional, status])
+  }, [
+    areaThreshold,
+    colorThreshold,
+    duration,
+    frames,
+    pixelsPerSecond,
+    provisional,
+    sourceFingerprint,
+    status,
+  ])
 
   return (
     <div
