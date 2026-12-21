@@ -17,12 +17,18 @@ export interface TimelineDiffRequest {
   diagnosticThreeWay?: boolean
   balanceResume?: boolean
   profile?: boolean
+  priority?: TimelineDiffPriority
   duration: number
   clipsA: TimelineClip[]
   clipsB: TimelineClip[]
   sources: TimelineDiffSource[]
   colorThreshold: number
   resolution: 'standard' | 'detailed'
+}
+
+export interface TimelineDiffPriority {
+  time: number
+  endTime?: number
 }
 
 export interface SourceMetadata {
@@ -57,6 +63,47 @@ export interface TailRequest {
   eventTimes: number[]
   startIndex: number
   endIndex?: number
+  verifyKeyAt?: number
+}
+
+export function findTimelineDiffPriorityRange(
+  priority: TimelineDiffPriority,
+  request: TimelineDiffRequest,
+  metadata: Map<string, SourceMetadata>,
+  times: readonly number[],
+  finished: Uint8Array,
+  parentIndex: number,
+): (IndexRange & { keyTime: number }) | undefined {
+  const next = times.findIndex((time) => time > priority.time)
+  let index = Math.max(parentIndex, next < 0 ? finished.length - 1 : next - 1)
+  if (priority.endTime !== undefined) index = finished.indexOf(0, index)
+  if (index <= parentIndex || finished[index] || times[index] >= (priority.endTime ?? Infinity))
+    return
+
+  // planTimelineDiff がフレーム時刻の対応を確認済み。キー検索は元の提示時刻を使う。
+  const a = metadata.get(request.clipsA[0].mediaId)!
+  const keysB = metadata.get(request.clipsB[0].mediaId)!.avcKeyTimes!
+  const keysA = a.avcKeyTimes!
+  let keyA = -Infinity
+  let keyB = -Infinity
+  let keyIndex = -1
+  let startIndex = 0
+  for (let i = 0; i <= index; i++) {
+    const time = a.frames[i].timestamp
+    const isKeyA = keysA.has(time)
+    const isKeyB = keysB.has(time)
+    if (isKeyA) keyA = time
+    if (isKeyB) keyB = time
+    if ((isKeyA || isKeyB) && Math.abs(keyA - keyB) <= 1) keyIndex = i
+    if (finished[i]) startIndex = i + 1
+  }
+  if (keyIndex <= parentIndex) return
+  const endIndex = finished.indexOf(1, index)
+  return {
+    startIndex: Math.max(keyIndex, startIndex),
+    endIndex: endIndex < 0 ? finished.length : endIndex,
+    keyTime: a.frames[keyIndex].timestamp,
+  }
 }
 
 export interface TimelineDiffProfile {
@@ -84,6 +131,7 @@ export type TimelineDiffWorkerResponse =
       status: 'complete' | 'partial' | 'unsupported' | 'error' | 'stale'
       resumable?: boolean
       splitIndex?: number
+      priorityStartIndex?: number
       secondSplitIndex?: number
       profile?: TimelineDiffProfile[]
       tailFrames?: number
@@ -275,8 +323,14 @@ export function startTimelineDiffTail(
 
   return {
     stop,
-    async wait() {
-      while (!closed) {
+    get completed() {
+      return closed && !failure && received === endIndex
+    },
+    notifyPriority() {
+      wake?.()
+    },
+    async wait(shouldWait = () => true) {
+      while (!closed && shouldWait()) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => fail('timeout'), 5000)
           wake = () => {
@@ -286,6 +340,7 @@ export function startTimelineDiffTail(
           }
         })
       }
+      return closed
     },
     get received() {
       return received

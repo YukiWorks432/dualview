@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 
 import type {
+  TimelineDiffPriority,
   TimelineDiffRequest,
   TimelineDiffSource,
   TimelineDiffWorkerResponse,
@@ -39,6 +40,21 @@ let analysisSettledListener: (() => void) | null = null
 let nextJobNumber = 1
 const fileIdentity = new WeakMap<File, number>()
 let nextFileIdentity = 1
+
+function getAnalysisPriority(): TimelineDiffPriority {
+  const { loopRegion, duration } = useTimelineStore.getState()
+  if (loopRegion) {
+    const time = Math.max(0, Math.min(loopRegion.inPoint, duration))
+    const endTime = Math.max(0, Math.min(loopRegion.outPoint, duration))
+    if (time < endTime) return { time, endTime }
+  }
+  return { time: usePlaybackStore.getState().currentTime }
+}
+
+function notifyAnalysisPriority(priority: TimelineDiffPriority): void {
+  if (!activeJob) return
+  activeJob.worker.postMessage({ type: 'priority', jobId: activeJob.jobId, priority })
+}
 
 function getFileIdentity(file: File): number {
   const existing = fileIdentity.get(file)
@@ -233,7 +249,12 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
   })
 
   try {
-    worker.postMessage({ type: 'analyze', jobId, input: snapshot.input, resume })
+    worker.postMessage({
+      type: 'analyze',
+      jobId,
+      input: { ...snapshot.input, priority: getAnalysisPriority() },
+      resume,
+    })
     if (usePlaybackStore.getState().isPlaying) notifyPreviewActivity(true)
   } catch (error) {
     useTimelineDiffStore
@@ -318,11 +339,15 @@ export function useTimelineDiffLifecycle(): void {
       if (state.isPlaying !== previous.isPlaying || state.seekRevision !== previous.seekRevision) {
         notifyPreviewActivity(state.isPlaying)
       }
+      if (state.seekRevision !== previous.seekRevision) {
+        notifyAnalysisPriority({ time: state.currentTime })
+      }
     })
     const unsubscribeTimeline = useTimelineStore.subscribe((state, previous) => {
       if (state.tracks !== previous.tracks || state.duration !== previous.duration) {
         refreshFingerprint()
       }
+      if (state.loopRegion !== previous.loopRegion) notifyAnalysisPriority(getAnalysisPriority())
     })
     const unsubscribeMedia = useMediaStore.subscribe((state, previous) => {
       if (state.files !== previous.files) refreshFingerprint()
