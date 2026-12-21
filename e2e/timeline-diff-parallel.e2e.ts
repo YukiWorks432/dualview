@@ -283,7 +283,11 @@ test('compares the frames across an AVC split exactly once, including after work
       expect(result.completedBeforeTail).toBeLessThan(50)
       expect(result.firstTail?.frames[0].differenceRate).toBe(1)
       expect(result.captured?.ranges[1]?.startIndex).toBe(50)
-      await verifyRetainedLane(page)
+      const [prefixRange, tailRange] = result.captured!.ranges
+      const gapStart = prefixRange.intervals.at(-1)!.endTime
+      const gapEnd = tailRange.intervals[0].startTime
+      expect(gapStart).toBeLessThan(gapEnd)
+      await verifyRetainedLane(page, (gapStart + gapEnd) / 2)
       saved = result.captured
       continue
     }
@@ -356,27 +360,27 @@ test('compares the frames across an AVC split exactly once, including after work
   }
 })
 
-async function verifyRetainedLane(page: Page) {
+async function verifyRetainedLane(page: Page, gapTime: number) {
   await expect(page.getByRole('button', { name: 'Resume' })).toBeVisible()
   const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
   await expect
     .poll(() =>
-      lane.evaluate((canvas: HTMLCanvasElement) => {
+      lane.evaluate((canvas: HTMLCanvasElement, gapTime) => {
         const context = canvas.getContext('2d')!
         const scale = canvas.width / canvas.getBoundingClientRect().width
         const colorsAt = (time: number) => {
-          const { data } = context.getImageData(Math.round(time * 160 * scale), 2, 8, 1)
+          const { data } = context.getImageData(Math.round(time * 160 * scale) - 4, 2, 8, 1)
           return new Set(
             Array.from({ length: 8 }, (_, i) => data.slice(i * 4, i * 4 + 3).join(',')),
           )
         }
         return {
-          comparedColors: colorsAt(0.01).size,
-          unscannedColors: colorsAt(4).size,
-          tailDiffersFromPrefix: !colorsAt(0.01).has([...colorsAt(5.01)][0]),
-          tailColors: colorsAt(5.01).size,
+          comparedColors: colorsAt(0.05).size,
+          unscannedColors: colorsAt(gapTime).size,
+          tailDiffersFromPrefix: !colorsAt(0.05).has([...colorsAt(5.05)][0]),
+          tailColors: colorsAt(5.05).size,
         }
-      }),
+      }, gapTime),
     )
     .toEqual({ comparedColors: 1, unscannedColors: 2, tailDiffersFromPrefix: true, tailColors: 1 })
 }
