@@ -71,6 +71,7 @@ test('compares the frames across an AVC split exactly once, including after work
           inPoint: 0,
           outPoint: duration,
         }))
+        const serial = mode === 'serial' || mode === 'long-serial'
         const input = {
           duration,
           clipsA: [a],
@@ -78,7 +79,8 @@ test('compares the frames across an AVC split exactly once, including after work
           sources,
           colorThreshold: 0.1,
           resolution: 'standard',
-          parallel: mode !== 'serial' && mode !== 'long-serial',
+          parallel: !serial,
+          readbackBatchSize: serial ? 1 : 8,
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
           previewTail: mode === 'cancel-with-tail',
           balanceResume: mode === 'resume-balanced',
@@ -114,7 +116,9 @@ test('compares the frames across an AVC split exactly once, including after work
         if (${mode === 'cancel-with-tail'}) {
           const read = OffscreenCanvasRenderingContext2D.prototype.getImageData
           OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
-            const deadline = performance.now() + 15
+            // Each fixture frame is 64 px tall. Delay the parent by the same
+            // amount per frame regardless of how many rows a read groups.
+            const deadline = performance.now() + 15 * (args[3] / 64)
             while (performance.now() < deadline) {}
             return read.apply(this, args)
           }

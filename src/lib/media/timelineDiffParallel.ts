@@ -13,6 +13,7 @@ export interface TimelineDiffRequest {
   separateScale?: boolean
   frequentReadback?: boolean
   readback?: 'individual' | 'paired' | 'packed'
+  readbackBatchSize?: number
   previewTail?: boolean
   diagnosticThreeWay?: boolean
   balanceResume?: boolean
