@@ -8,6 +8,7 @@ export function createUhdScaler(
   willReadFrequently = false,
   profile?: TimelineDiffProfile,
   pack = false,
+  batch?: OffscreenCanvasRenderingContext2D | null,
 ) {
   // Firefoxでは不透明な描画面への描画にMediabunnyの回避処理が必要。
   if (navigator.userAgent.includes('Firefox')) return null
@@ -18,8 +19,10 @@ export function createUhdScaler(
   half.globalCompositeOperation = 'copy'
 
   const packed = pack
-    ? new OffscreenCanvas(640, 720).getContext('2d', { alpha: false, willReadFrequently })
+    ? (batch ??
+      new OffscreenCanvas(640, 720).getContext('2d', { alpha: false, willReadFrequently }))
     : null
+  let packedOffset = 0
 
   const scale = (
     track: InputVideoTrack,
@@ -61,7 +64,7 @@ export function createUhdScaler(
               large.clearRect(0, 0, 2560, 1440)
               frame.drawWithFit(large, { fit: 'contain' })
               half.drawImage(large.canvas, 0, 0, 2560, 1440, 0, 0, 1280, 720)
-              out.drawImage(half.canvas, 0, 0, 1280, 720, 0, y, 640, 360)
+              out.drawImage(half.canvas, 0, 0, 1280, 720, 0, y + packedOffset, 640, 360)
               if (large.isContextLost() || half.isContextLost() || out.isContextLost()) {
                 disabled = true
                 return
@@ -82,5 +85,10 @@ export function createUhdScaler(
       },
     }
   }
-  return Object.assign(scale, { packed })
+  return Object.assign(scale, {
+    packed,
+    setPackedOffset(offset: number) {
+      packedOffset = offset
+    },
+  })
 }
