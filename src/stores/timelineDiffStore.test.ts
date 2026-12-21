@@ -6,20 +6,22 @@ describe('timeline difference session results', () => {
   it('keeps inspected frames on cancellation and clears results when analysis inputs change', () => {
     const store = useTimelineDiffStore.getState()
     store.beginAnalysis('cancelled-job', 'input-fingerprint')
-    store.appendFrames(
+    store.receiveFrames(
       'cancelled-job',
-      [
-        {
-          startTime: 0,
-          endTime: 0.5,
-          sampleTime: 0.25,
-          differenceRate: 0.2,
-          status: 'compared',
-          clipAId: 'a',
-          clipBId: 'b',
-        },
-      ],
-      1,
+      {
+        startIndex: 0,
+        frames: [
+          {
+            startTime: 0,
+            endTime: 0.5,
+            sampleTime: 0.25,
+            differenceRate: 0.2,
+            status: 'compared',
+            clipAId: 'a',
+            clipBId: 'b',
+          },
+        ],
+      },
       4,
     )
     store.requestCancellation('cancelled-job')
@@ -51,7 +53,7 @@ describe('resuming a cancelled comparison', () => {
       clipAId: 'a',
       clipBId: 'b',
     }
-    store.appendFrames('first', [first], 1, 2)
+    store.receiveFrames('first', { startIndex: 0, frames: [first] }, 2)
     store.finishAnalysis('first', 'partial', undefined, true)
     expect(useTimelineDiffStore.getState().canResume).toBe(true)
     store.resumeAnalysis('second')
@@ -63,11 +65,13 @@ describe('resuming a cancelled comparison', () => {
       completedFrames: 1,
     })
     store.resumeAnalysis('third')
-    store.appendFrames('first', [first], 2, 2)
-    store.appendFrames(
+    store.receiveFrames('first', { startIndex: 1, frames: [first] }, 2)
+    store.receiveFrames(
       'third',
-      [{ ...first, startTime: 1, endTime: 2, sampleTime: 1.5, differenceRate: 0.4 }],
-      2,
+      {
+        startIndex: 1,
+        frames: [{ ...first, startTime: 1, endTime: 2, sampleTime: 1.5, differenceRate: 0.4 }],
+      },
       2,
     )
     store.finishAnalysis('third', 'complete')
@@ -85,10 +89,14 @@ describe('resuming a cancelled comparison', () => {
     store.finishAnalysis('empty', 'partial', undefined, true)
     expect(useTimelineDiffStore.getState().canResume).toBe(false)
     store.beginAnalysis('failure', 'input')
-    store.appendFrames(
+    store.receiveFrames(
       'failure',
-      [{ startTime: 0, endTime: 1, sampleTime: 0.5, status: 'error', differenceRate: null }],
-      1,
+      {
+        startIndex: 0,
+        frames: [
+          { startTime: 0, endTime: 1, sampleTime: 0.5, status: 'error', differenceRate: null },
+        ],
+      },
       2,
     )
     store.finishAnalysis('failure', 'partial', undefined, true)
@@ -98,15 +106,22 @@ describe('resuming a cancelled comparison', () => {
 
 it('does not show 100 percent until the worker confirms completion', () => {
   useTimelineDiffStore.getState().beginAnalysis('long-comparison', 'pair')
-  useTimelineDiffStore.getState().appendFrames('long-comparison', [], 8999, 9000)
-  expect(useTimelineDiffStore.getState().progress).toBe(99)
-  useTimelineDiffStore.getState().appendFrames('long-comparison', [], 9000, 9000)
+  useTimelineDiffStore.getState().receiveFrames(
+    'long-comparison',
+    {
+      startIndex: 0,
+      frames: [
+        { startTime: 0, endTime: 1, sampleTime: 0.5, status: 'compared', differenceRate: 0 },
+      ],
+    },
+    1,
+  )
   expect(useTimelineDiffStore.getState().progress).toBe(99)
   useTimelineDiffStore.getState().finishAnalysis('long-comparison', 'complete')
   expect(useTimelineDiffStore.getState().progress).toBe(100)
 })
 
-it('scores confirmed, provisional and restored results at the current pixel threshold', () => {
+it('scores live and restored results at the current pixel threshold', () => {
   const store = useTimelineDiffStore.getState()
   store.setColorThreshold(0.1)
   store.setAreaThreshold(0.2)
@@ -125,18 +140,16 @@ it('scores confirmed, provisional and restored results at the current pixel thre
     clipBId: 'b',
   }
   const second = { ...first, startTime: 1, endTime: 2, sampleTime: 1.5 }
-  store.appendFrames('live', [first], 1, 2)
-  store.updatePreview('live', 0, { startIndex: 1, frames: [second] })
+  store.receiveFrames('live', { startIndex: 0, frames: [first] }, 2)
+  store.receiveFrames('live', { startIndex: 1, frames: [second] }, 2, 1)
   store.setColorThreshold(0.306)
   expect(useTimelineDiffStore.getState()).toMatchObject({
     jobId: 'live',
     status: 'analyzing',
     colorThreshold: 0.31,
-    frames: [{ differenceRate: 0 }],
-    preview: { 0: { frames: [{ differenceRate: 0 }] } },
+    frames: [{ differenceRate: 0 }, { differenceRate: 0 }],
     segments: [],
   })
-  store.appendFrames('live', [second], 2, 2)
   store.finishAnalysis('live', 'complete')
   expect(useTimelineDiffStore.getState().frames.map((frame) => frame.differenceRate)).toEqual([
     0, 0,
@@ -167,7 +180,7 @@ it('retains the five most recently used results and applies the current area thr
   const finish = (index: number) => {
     const id = `cache-${index}`
     store.beginAnalysis(id, id)
-    store.appendFrames(id, [frame], 1, 1)
+    store.receiveFrames(id, { startIndex: 0, frames: [frame] }, 1)
     store.finishAnalysis(id, 'complete')
     store.invalidate()
   }
@@ -189,4 +202,58 @@ it('retains the five most recently used results and applies the current area thr
     })
     store.invalidate()
   }
+})
+
+it('keeps out-of-order results, ignores overlaps and joins highlights only across finished intervals', () => {
+  const store = useTimelineDiffStore.getState()
+  store.setAreaThreshold(0.02)
+  store.beginAnalysis('indexed', 'indexed-input')
+  const score = (startTime: number, differenceRate: number) => ({
+    startTime,
+    endTime: startTime + 1,
+    sampleTime: startTime + 0.5,
+    status: 'compared' as const,
+    differenceRate,
+  })
+  store.receiveFrames('indexed', { startIndex: 3, frames: [score(3, 0.4), score(4, 0.3)] }, 6, 1)
+  store.receiveFrames('indexed', { startIndex: 0, frames: [score(0, 0.2)] }, 6)
+  store.receiveFrames('indexed', { startIndex: 3, frames: [score(3, 0.9)] }, 6, 1)
+  expect(useTimelineDiffStore.getState()).toMatchObject({
+    completedFrames: 3,
+    progress: 50,
+    comparedRanges: [
+      { startIndex: 0, endIndex: 1 },
+      { startIndex: 3, endIndex: 5 },
+    ],
+    segments: [
+      { startTime: 0, endTime: 1, maxDifferenceRate: 0.2 },
+      { startTime: 3, endTime: 5, maxDifferenceRate: 0.4 },
+    ],
+  })
+
+  store.requestCancellation('indexed')
+  store.finishAnalysis('indexed', 'partial', undefined, true)
+  store.invalidate()
+  expect(store.restoreResult('indexed-input')).toBe(true)
+  expect(useTimelineDiffStore.getState()).toMatchObject({
+    canResume: true,
+    completedFrames: 3,
+    comparedRanges: [
+      { startIndex: 0, endIndex: 1 },
+      { startIndex: 3, endIndex: 5 },
+    ],
+  })
+  store.resumeAnalysis('continued')
+  store.receiveFrames(
+    'continued',
+    { startIndex: 1, frames: [score(1, 0.2), score(2, 0.5), score(3, 1)] },
+    6,
+  )
+  store.receiveFrames('continued', { startIndex: 5, frames: [score(5, 0)] }, 6)
+  store.finishAnalysis('continued', 'complete')
+  expect(useTimelineDiffStore.getState()).toMatchObject({
+    progress: 100,
+    comparedRanges: [{ startIndex: 0, endIndex: 6 }],
+    segments: [{ startTime: 0, endTime: 5, maxDifferenceRate: 0.5, maxDifferenceTime: 2.5 }],
+  })
 })

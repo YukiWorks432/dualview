@@ -101,21 +101,18 @@ automatically returns to its usual pace when you stop interacting with the previ
 At standard resolution, DualView automatically compares two sections in parallel when each track
 has one unedited H.264 video with matching frame times and a duration of at least 10 seconds.
 Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
-proceeds sequentially. The lower band of the difference lane shows provisional highlights as
-the later section is processed. You can click them or use the previous/next controls to inspect them.
-`Scanned` shows confirmed and provisional coverage together. Hover over it to see the confirmed
-portion from the start. Hatching marks unscanned areas, and thin vertical lines mark worker
-positions. The `found` count includes provisional highlights and lists their count separately.
-An estimated time remaining appears when scanning reaches a steady pace. The estimate is hidden
-while ProRes preview takes priority. The scanned percentage can decrease if provisional results
-disappear when a job is cancelled or falls back to sequential analysis. On completion, the display
-shows elapsed time and the highlight count.
+proceeds sequentially. The difference lane shows finished intervals as soon as either section
+reports them. Click a highlight or use the previous/next controls to inspect it.
+`Scanned` shows the percentage of intervals processed, and `found` counts the highlighted ranges.
+Hatching marks unscanned areas. Highlights stop at these gaps. Thin vertical lines mark worker
+positions. An estimated time remaining appears when scanning reaches a steady pace. The estimate
+is hidden while ProRes preview takes priority. On completion, the display shows elapsed time and
+the highlight count.
 
-`Cancel` keeps the continuous results from the start. With one unedited H.264 video per track
-and matching frame times at standard resolution, `Resume` appears when those results can be reused.
-Choose `Resume` to continue at the first unprocessed interval or `Analyze` to start over.
-Resume also reuses verified results from the later section when they still match. You can change
-either threshold before resuming. Reloading the page clears the results.
+`Cancel` keeps every finished interval, including those beyond unscanned areas. With one unedited
+H.264 video per track and matching frame times at standard resolution, `Resume` appears when
+those results can be reused. Choose `Resume` to process the remaining intervals or `Analyze` to
+start over. You can change either threshold before resuming. Reloading the page clears the results.
 
 Resolution changes can be staged while analysis results exist. Choose **Apply & Analyze** to
 analyze at the selected resolution, **Apply & Restore** to reuse a retained result, or **Discard**

@@ -1,16 +1,11 @@
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
-import { buildTimelineDiffSegments, findNextTimelineDiffSegment } from './timelineDiff'
-import { unconfirmedTimelineDiffFrames } from './timelineDiffParallel'
+import { findNextTimelineDiffSegment } from './timelineDiff'
 
 export function navigateTimelineDiffHighlight(direction: 'previous' | 'next') {
-  const { segments, preview, completedFrames, areaThreshold } = useTimelineDiffStore.getState()
+  const { segments } = useTimelineDiffStore.getState()
   const { currentTime, seek } = usePlaybackStore.getState()
-  const provisional = buildTimelineDiffSegments(
-    unconfirmedTimelineDiffFrames(preview, completedFrames),
-    areaThreshold,
-  )
-  const segment = findNextTimelineDiffSegment(segments.concat(provisional), currentTime, direction)
+  const segment = findNextTimelineDiffSegment(segments, currentTime, direction)
   if (segment) seek(segment.maxDifferenceTime, { exact: true })
 }
 

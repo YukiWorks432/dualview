@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Loader2, Play, Square } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import {
   cancelTimelineDiffAnalysis,
@@ -7,14 +7,8 @@ import {
   resumeTimelineDiffAnalysis,
   startTimelineDiffAnalysis,
 } from '../../hooks/useTimelineDiff'
-import { buildTimelineDiffSegments } from '../../lib/media/timelineDiff'
 import { navigateTimelineDiffHighlight } from '../../lib/media/timelineDiffNavigation'
-import { unconfirmedTimelineDiffFrames } from '../../lib/media/timelineDiffParallel'
-import {
-  countScannedTimelineDiffFrames,
-  estimateTimelineDiffSeconds,
-  timelineDiffProgressPercent,
-} from '../../lib/media/timelineDiffProgress'
+import { estimateTimelineDiffSeconds } from '../../lib/media/timelineDiffProgress'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
@@ -65,20 +59,11 @@ export function TimelineDiffControls() {
   const status = useTimelineDiffStore((state) => state.status)
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore((state) => state.progress)
-  const confirmed = useTimelineDiffStore((state) => state.segments)
-  const preview = useTimelineDiffStore((state) => state.preview)
+  const highlightCount = useTimelineDiffStore((state) => state.segments.length)
+  const hasHighlights = highlightCount > 0
   const completed = useTimelineDiffStore((state) => state.completedFrames)
-  const total = useTimelineDiffStore((state) => state.totalFrames)
   const elapsedSeconds = useTimelineDiffStore((state) => state.elapsedSeconds)
-  const scanned = countScannedTimelineDiffFrames(completed, preview)
-  const scannedProgress = status === 'complete' ? 100 : timelineDiffProgressPercent(scanned, total)
-  const secondsLeft = useScanEstimate(status === 'analyzing', scanned)
-  const provisional = useMemo(
-    () =>
-      buildTimelineDiffSegments(unconfirmedTimelineDiffFrames(preview, completed), areaThreshold),
-    [preview, completed, areaThreshold],
-  )
-  const hasHighlights = confirmed.length > 0 || provisional.length > 0
+  const secondsLeft = useScanEstimate(status === 'analyzing', completed)
   const canAnalyze =
     (tracks.find((track) => track.type === 'a')?.clips.length ?? 0) > 0 &&
     (tracks.find((track) => track.type === 'b')?.clips.length ?? 0) > 0
@@ -103,8 +88,8 @@ export function TimelineDiffControls() {
             {statusLabel(status)}
           </span>
           {showScanSummary && (
-            <span className="text-text-muted" title={`${progress}% confirmed from the start`}>
-              Scanned {scannedProgress}%{secondsLeft !== null && ` · about ${secondsLeft} s left`}
+            <span className="text-text-muted">
+              Scanned {progress}%{secondsLeft !== null && ` · about ${secondsLeft} s left`}
               {status === 'complete' &&
                 elapsedSeconds !== null &&
                 ` · ${elapsedSeconds.toFixed(1)} s`}
@@ -176,15 +161,7 @@ export function TimelineDiffControls() {
         aria-label="Analysis settings"
         className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [&>*]:shrink-0"
       >
-        {showScanSummary && (
-          <span
-            className="text-text-secondary"
-            title={provisional.length ? 'Provisional highlights may change.' : undefined}
-          >
-            {confirmed.length + provisional.length} found
-            {provisional.length > 0 && ` (${provisional.length} provisional)`}
-          </span>
-        )}
+        {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
         <label
           className="flex items-center gap-1 text-text-muted"
           title="Pixel color threshold. Updates existing results immediately."
@@ -289,8 +266,7 @@ function useScanEstimate(analyzing: boolean, scanned: number): number | null {
     const timer = window.setInterval(() => {
       const time = performance.now()
       if (time < previewPriorityUntil) return
-      const { completedFrames, preview, totalFrames } = useTimelineDiffStore.getState()
-      const frames = countScannedTimelineDiffFrames(completedFrames, preview)
+      const { completedFrames: frames, totalFrames } = useTimelineDiffStore.getState()
       samples.push({ time, frames })
       if (samples.length > 3) samples.shift()
       setEstimate({

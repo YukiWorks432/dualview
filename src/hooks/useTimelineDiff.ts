@@ -99,7 +99,6 @@ function buildSnapshot(
       parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
       balanceResume: import.meta.env.VITE_TIMELINE_DIFF_BALANCED_RESUME === '1',
       separateScale: true,
-      previewTail: true,
       duration: timeline.duration,
       clipsA,
       clipsB,
@@ -162,8 +161,12 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
   const resume = continuePartial
     ? {
         totalFrames: store.totalFrames,
-        savedTail: store.savedTail,
-        intervals: store.frames.map(({ startTime, endTime }) => ({ startTime, endTime })),
+        ranges: store.comparedRanges.map(({ startIndex, endIndex }) => ({
+          startIndex,
+          intervals: store.frameTable
+            .slice(startIndex, endIndex)
+            .map(({ startTime, endTime }) => ({ startTime, endTime })),
+        })),
       }
     : undefined
   cancelActiveJob()
@@ -204,31 +207,15 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     if (event.data.type === 'progress') {
       useTimelineDiffStore
         .getState()
-        .appendFrames(
-          jobId,
-          event.data.frames,
-          event.data.completedFrames,
-          event.data.totalFrames,
-          event.data.workerTime,
-        )
+        .receiveFrames(jobId, event.data.range, event.data.totalFrames, event.data.worker)
       return
     }
 
     const current = useTimelineDiffStore.getState()
-    if (event.data.type === 'preview') {
-      current.updatePreview(jobId, event.data.partition, event.data.range)
-      return
-    }
     if (event.data.status === 'stale') {
       if (current.jobId === jobId) current.invalidate(event.data.message)
     } else {
-      current.finishAnalysis(
-        jobId,
-        event.data.status,
-        event.data.message,
-        event.data.resumable,
-        event.data.savedTail,
-      )
+      current.finishAnalysis(jobId, event.data.status, event.data.message, event.data.resumable)
     }
     worker.terminate()
     activeJob = null
