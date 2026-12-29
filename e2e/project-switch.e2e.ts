@@ -185,6 +185,69 @@ test('saves outgoing edits, reloads browser media and keeps Undo inside each pro
   expect((await projectSnapshot(page)).clips).toEqual(a.clips)
 })
 
+test('不正な一覧項目を保持したまま正常な項目を検索し、取り込みを再試行できる', async ({ page }) => {
+  await page.goto('/')
+  await expect.poll(async () => (await projectSnapshot(page)).id).toBeTruthy()
+  const data = await page.evaluate(async () => {
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    const { getProject, saveProjectWithMedia } = await import('/src/lib/indexedDB.ts')
+    const store = usePersistenceStore.getState()
+    const record = await getProject((await store.createNewProject('Healthy'))!)
+    for (let index = 0; index < 12; index++) {
+      await saveProjectWithMedia(
+        { ...record!, id: `older-${index}`, name: `Older ${index}`, updatedAt: index + 1 },
+        new Map(),
+      )
+    }
+    await saveProjectWithMedia({ ...record!, id: 'broken', tags: JSON.parse('[42]') }, new Map())
+    await saveProjectWithMedia(
+      { ...record!, id: 'unindexed', updatedAt: JSON.parse('null') },
+      new Map(),
+    )
+    return JSON.stringify({ version: 1, project: { ...record, name: 'Recovered' }, mediaFiles: [] })
+  })
+  await page.reload()
+  await expect.poll(async () => (await projectSnapshot(page)).id).toBeTruthy()
+  await page.getByTitle('Open Projects', { exact: true }).click()
+  await expect(page.getByText(/invalid metadata: 2/)).toBeVisible()
+  const choose = async (text: string) => {
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: 'Import', exact: true }).click()
+    await (
+      await chooser
+    ).setFiles({
+      name: 'project.dualview',
+      mimeType: 'application/json',
+      buffer: Buffer.from(text),
+    })
+  }
+  await page
+    .getByRole('button', { name: 'Select project Older 0', exact: true })
+    .scrollIntoViewIfNeeded()
+  await expect(page.getByText(/invalid metadata: 2/)).not.toBeInViewport()
+  await choose('{')
+  await expect(page.getByRole('alert')).toContainText('JSON')
+  await expect(page.getByRole('alert')).toBeInViewport()
+  await choose(data)
+  await expect(page.getByRole('button', { name: 'Select project Recovered' })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.getByRole('searchbox').fill('healthy')
+  await page.getByRole('button', { name: 'Select project Healthy' }).click()
+  await page.getByRole('button', { name: 'Open', exact: true }).click()
+  await expect.poll(async () => (await projectSnapshot(page)).name).toBe('Healthy')
+  expect(
+    await page.evaluate(
+      async () => (await (await import('/src/lib/indexedDB.ts')).getProject('broken'))?.tags,
+    ),
+  ).toEqual([42])
+  expect(
+    await page.evaluate(
+      async () =>
+        (await (await import('/src/lib/indexedDB.ts')).getProject('unindexed'))?.updatedAt,
+    ),
+  ).toBeNull()
+})
+
 test('shows a failed load in the project dialog and allows retry without losing the current edit', async ({
   page,
 }) => {

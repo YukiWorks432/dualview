@@ -184,6 +184,253 @@ afterEach(() => {
 })
 
 describe('transactional project switching', () => {
+  it('不完全なファイルを保存せず、現在の編集と履歴を維持して再試行できる', async () => {
+    await openA()
+    editA()
+    const record = {
+      ...db.records.get('A')!,
+      timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks }),
+      mediaManifest: [],
+      projectSettings: '{}',
+      keyframeData: '{',
+    }
+    const file = (project: unknown, version = 1, mediaFiles: unknown[] = []) =>
+      new File([JSON.stringify({ version, project, mediaFiles })], 'import.dualview')
+    const embedded = (data: string) =>
+      file(db.records.get('A'), 1, [{ id: 'A-media-0', type: 'image/png', data }])
+    const defaults = project.getInitialState()
+    const withSettings = (settings: object) =>
+      file({ ...record, projectSettings: JSON.stringify(settings) })
+    const withTimeline = (changes: object) =>
+      file({
+        ...record,
+        timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks, ...changes }),
+      })
+    const reference = {
+      id: 'source',
+      name: 'ref.png',
+      type: 'image',
+      width: 32,
+      height: 16,
+      reference: { name: 'ref.png', size: 2048, lastModified: 1, type: 'image/png' },
+    }
+    const withReference = (changes: object) =>
+      file({ ...record, mediaManifest: [{ ...reference, ...changes }] }, 2)
+    const track = timeline.getInitialState().tracks[0]
+    const withClip = (changes: object) => {
+      const clip = {
+        id: 'clip',
+        mediaId: reference.id,
+        trackId: track.id,
+        startTime: 0,
+        endTime: 2,
+        inPoint: 0,
+        outPoint: 2,
+        ...changes,
+      }
+      return file(
+        {
+          ...record,
+          mediaManifest: [reference],
+          timelineState: JSON.stringify({ tracks: [{ ...track, clips: [clip] }] }),
+        },
+        2,
+      )
+    }
+    const grid = { ...defaults.gridTileSettings, animated: false }
+    const { importProject } = persistence.getState()
+    for (const [bad, reason] of [
+      [new File(['{'], 'invalid.dualview'), /JSON/],
+      [file({ ...record, name: null }), /name/],
+      [file({ ...record, description: 0 }), /description/],
+      [file({ ...record, tags: [1] }), /tags/],
+      [file({ ...record, mediaManifest: {} }), /manifest/],
+      [file(db.records.get('A')), /missing embedded/i],
+      [embedded(''), /missing embedded media data/i],
+      [embedded('  '), /missing embedded media data/i],
+      [embedded('data:image/png;base64,'), /missing embedded media data/i],
+      [file({ ...db.records.get('A'), mediaManifest: [] }), /timeline/],
+      [file({ ...record, mediaManifest: [reference, reference] }, 2), /duplicate media/i],
+      [withReference({ width: {} }), /manifest/],
+      [withReference({ height: {} }), /manifest/],
+      [withReference({ duration: '1' }), /manifest/],
+      [withReference({ waveformPeaks: [0, {}] }), /manifest/],
+      [
+        new File([JSON.stringify({ version: 2, project: record, mediaFiles: {} })], 'bad.dualview'),
+        /embedded/,
+      ],
+      [file({ ...record, projectSettings: 'null' }), /settings/],
+      [withSettings({ comparisonMode: 'blend', blendMode: {} }), /blend/],
+      [withSettings({ exportSettings: { format: 'gif', gifPreset: 'unknown' } }), /export/],
+      [withSettings({ exportSettings: { format: 'unknown' } }), /export/],
+      [withSettings({ webglComparisonSettings: { webglZoom: 0 } }), /WebGL/],
+      [withSettings({ webglComparisonSettings: { roi: { x: 0, y: 0 } } }), /WebGL/],
+      [withSettings({ radialLoupeSettings: { lockedPosition: { x: 5 } } }), /loupe/],
+      [withTimeline({ markers: [{ time: 1, label: 'Marker' }] }), /timeline/],
+      [withClip({ trackId: 'other' }), /timeline/],
+      [withClip({ inPoint: undefined }), /timeline/],
+      [withClip({ outPoint: undefined }), /timeline/],
+      [
+        withSettings({ exportSettings: { ...defaults.exportSettings, sliderPosition: {} } }),
+        /export/,
+      ],
+      [withSettings({ exportSettings: { ...defaults.exportSettings, videoLoops: {} } }), /export/],
+      [
+        withSettings({ exportSettings: { ...defaults.exportSettings, sweepsPerLoop: {} } }),
+        /export/,
+      ],
+      [
+        withSettings({ quadViewSettings: { ...defaults.quadViewSettings, expandedQuadrant: 4 } }),
+        /quad/,
+      ],
+      [
+        withSettings({ quadViewSettings: { ...defaults.quadViewSettings, expandedQuadrant: 1.5 } }),
+        /quad/,
+      ],
+      [
+        withSettings({
+          aspectRatioSettings: {
+            preset: '16:9',
+            resolutionPreset: 'custom',
+            customResolutionWidth: {},
+            customResolutionHeight: 16,
+          },
+        }),
+        /resolution/,
+      ],
+      [
+        withSettings({
+          exportSettings: { format: 'webm', sweepStyle: 'spotlight', spotlightSpeed: {} },
+        }),
+        /export/,
+      ],
+      [
+        withSettings({ radialLoupeSettings: { ...defaults.radialLoupeSettings, radius: -1 } }),
+        /loupe/,
+      ],
+      [
+        withSettings({
+          radialLoupeSettings: { ...defaults.radialLoupeSettings, magnification: 0 },
+        }),
+        /loupe/,
+      ],
+      [withSettings({ comparisonMode: 'quad', quadViewSettings: {} }), /quad/],
+      [
+        withSettings({ comparisonMode: 'morphological', morphologicalSettings: {} }),
+        /morphological/,
+      ],
+      [withSettings({ gridTileSettings: { ...grid, tileSize: 0 } }), /tile/],
+      [withSettings({ gridTileSettings: { ...grid, tileSize: 257 } }), /tile/],
+      [withSettings({ gridTileSettings: { ...grid, animationSpeed: undefined } }), /speed/],
+      [withSettings({ gridTileSettings: { ...grid, animationSpeed: {} } }), /speed/],
+      [
+        withSettings({ radialLoupeSettings: { ...defaults.radialLoupeSettings, radius: {} } }),
+        /loupe/,
+      ],
+      [
+        withSettings({
+          radialLoupeSettings: { ...defaults.radialLoupeSettings, magnification: {} },
+        }),
+        /loupe/,
+      ],
+      [
+        withSettings({
+          webglComparisonSettings: { ...defaults.webglComparisonSettings, amplification: {} },
+        }),
+        /WebGL/,
+      ],
+      [
+        withSettings({
+          webglComparisonSettings: { ...defaults.webglComparisonSettings, mode: {} },
+        }),
+        /WebGL/,
+      ],
+      [
+        withSettings({ pixelGridSettings: { ...defaults.pixelGridSettings, gridColor: {} } }),
+        /color/,
+      ],
+      [
+        withSettings({ scopesSettings: { ...defaults.scopesSettings, scopeSource: undefined } }),
+        /source/,
+      ],
+      [withSettings({ aspectRatioSettings: {} }), /aspect ratio/],
+      [withTimeline({ zoom: {} }), /zoom/],
+      [withTimeline({ zoom: 0 }), /zoom/],
+      [withTimeline({ zoom: -1 }), /zoom/],
+      [withTimeline({ loopRegion: { inPoint: {}, outPoint: 5 } }), /playback/],
+      [
+        file({
+          ...record,
+          timelineState: JSON.stringify({
+            tracks: [{ ...timeline.getInitialState().tracks[0], name: {} }],
+          }),
+        }),
+        /timeline/,
+      ],
+      [file({ ...record, timelineState: '{"tracks":[{}]}' }), /timeline/],
+    ] as const) {
+      await expect(importProject(bad)).rejects.toThrow(reason)
+    }
+    expect(db.save).not.toHaveBeenCalled()
+    expect([...db.records.keys()]).toEqual(['A'])
+    expect(persistence.getState().currentProjectId).toBe('A')
+    expect(clips()[0].endTime).toBe(8)
+    expect(history.getState().canUndo()).toBe(true)
+    const legacy = await importProject(
+      withSettings({
+        exportSettings: { format: 'webm', sweepStyle: 'horizontal', videoLoops: 2 },
+        quadViewSettings: { sources: [null, null, null, null] },
+        webglComparisonSettings: { amplification: 2 },
+      }),
+    )
+    expect(await persistence.getState().loadProject(legacy)).toBe(true)
+    expect(keyframes.getState().clipKeyframes.size).toBe(0)
+    expect(timeline.getState().zoom).toBe(1)
+    expect(project.getState().blendMode).toBe('difference')
+    expect(project.getState().gridTileSettings.animationSpeed).toBe(1)
+    expect(project.getState().radialLoupeSettings.radius).toBe(150)
+    expect(project.getState().quadViewSettings.expandedQuadrant).toBeNull()
+    expect(project.getState().webglComparisonSettings.mode).toBe('diff-perceptual')
+    expect(project.getState().webglComparisonSettings.amplification).toBe(2)
+    project.getState().setExportSettings({ sweepStyle: 'spotlight' })
+    expect(project.getState().exportSettings).toMatchObject({
+      spotlightSpeed: 1,
+      sliderPosition: 50,
+      videoLoops: 2,
+      sweepsPerLoop: 1,
+    })
+    const settings = {
+      quadViewSettings: { ...defaults.quadViewSettings, expandedQuadrant: 3 },
+      blendMode: 'multiply',
+      radialLoupeSettings: { ...defaults.radialLoupeSettings, radius: 50, magnification: 6 },
+      webglComparisonSettings: { ...defaults.webglComparisonSettings, amplification: 3 },
+      gridTileSettings: { ...grid, tileSize: 8, animationSpeed: 1.5 },
+      morphologicalSettings: { ...defaults.morphologicalSettings, operations: ['erosion'] },
+    }
+    const current = await importProject(
+      file(
+        {
+          ...record,
+          projectSettings: JSON.stringify(settings),
+          timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks, zoom: 2 }),
+          mediaManifest: [reference],
+        },
+        2,
+      ),
+    )
+    expect(await persistence.getState().loadProject(current)).toBe(true)
+    expect(timeline.getState().zoom).toBe(2)
+    expect(project.getState().blendMode).toBe('multiply')
+    expect(project.getState().quadViewSettings.expandedQuadrant).toBe(3)
+    expect(project.getState().radialLoupeSettings.radius).toBe(50)
+    expect(media.getState().files[0]).toMatchObject({ width: 32, height: 16, needsRelink: true })
+    expect(project.getState().gridTileSettings.tileSize).toBe(8)
+    expect(project.getState().gridTileSettings.animationSpeed).toBe(1.5)
+    expect(project.getState().radialLoupeSettings.magnification).toBe(6)
+    expect(project.getState().webglComparisonSettings.amplification).toBe(3)
+    expect(project.getState().morphologicalSettings.operations).toEqual(['erosion'])
+  })
+
   it('restores saved time and speed without carrying reverse playback into the loaded session', async () => {
     await openA()
     const b = storedProject('B')

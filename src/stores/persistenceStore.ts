@@ -25,6 +25,7 @@ import {
   type MediaManifestEntry,
 } from '../lib/indexedDB'
 import { LatestRequestGate } from '../lib/media/requestGate'
+import { hasProjectDetails, parseProjectFile } from '../lib/projectFile'
 import {
   disposeProjectMedia,
   prepareProject,
@@ -60,6 +61,7 @@ interface PersistenceStore {
   lastSavedAt: Date | null
   isLoading: boolean
   error: string | null
+  invalidProjectCount: number
   projects: ProjectMetadata[] // List of all saved projects
   storageUsage: { used: number; quota: number; percentUsed: number }
   isIndexedDBSupported: boolean
@@ -407,6 +409,7 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
   lastSavedAt: null,
   isLoading: false,
   error: null,
+  invalidProjectCount: 0,
   projects: [],
   storageUsage: { used: 0, quota: 0, percentUsed: 0 },
   isIndexedDBSupported: isIndexedDBAvailable(),
@@ -641,16 +644,25 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
 
     try {
       const records = await getAllProjects()
-      const projects: ProjectMetadata[] = records.map((r) => ({
-        id: r.id,
-        name: r.name,
-        description: r.description,
-        tags: r.tags,
-        createdAt: new Date(r.createdAt),
-        updatedAt: new Date(r.updatedAt),
-        thumbnail: r.thumbnail,
-      }))
-      set({ projects })
+      const projects: ProjectMetadata[] = records
+        .filter(
+          (r) =>
+            hasProjectDetails(r) &&
+            typeof r.id === 'string' &&
+            Number.isFinite(r.createdAt) &&
+            Number.isFinite(r.updatedAt),
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map((r) => ({
+          id: r.id,
+          name: r.name,
+          description: r.description,
+          tags: r.tags,
+          createdAt: new Date(r.createdAt),
+          updatedAt: new Date(r.updatedAt),
+          thumbnail: r.thumbnail,
+        }))
+      set({ projects, invalidProjectCount: records.length - projects.length })
     } catch (error) {
       console.error('Failed to refresh project list:', error)
     }
@@ -703,12 +715,7 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
   },
 
   importProject: async (file: File) => {
-    const text = await file.text()
-    const exportData = JSON.parse(text)
-
-    if (exportData.version !== 1 && exportData.version !== 2) {
-      throw new Error('Unsupported project file version')
-    }
+    const exportData = parseProjectFile(await file.text())
 
     // Create new project ID
     const newId = uuidv4()
@@ -828,8 +835,10 @@ async function blobToBase64(blob: Blob): Promise<string> {
 // Helper: Convert base64 to blob
 function base64ToBlob(base64: string, mimeType: string): Blob {
   // Handle data URLs
-  const base64Data = base64.includes(',') ? base64.split(',')[1] : base64
+  const base64Data = base64.startsWith('data:') ? base64.slice(base64.indexOf(',') + 1) : base64
   const byteCharacters = atob(base64Data)
+  // 空白や本体のない data URL も atob は空文字列として受理する。
+  if (byteCharacters.length === 0) throw new Error('Missing embedded media data')
   const byteNumbers = new Array(byteCharacters.length)
   for (let i = 0; i < byteCharacters.length; i++) {
     byteNumbers[i] = byteCharacters.charCodeAt(i)
