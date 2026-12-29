@@ -196,6 +196,10 @@ describe('transactional project switching', () => {
     }
     const file = (project: unknown, version = 1) =>
       new File([JSON.stringify({ version, project, mediaFiles: [] })], 'import.dualview')
+    const defaults = project.getInitialState()
+    const withSettings = (settings: object) =>
+      file({ ...record, projectSettings: JSON.stringify(settings) })
+    const grid = { ...defaults.gridTileSettings, animated: false }
     const { importProject } = persistence.getState()
     for (const [bad, reason] of [
       [new File(['{'], 'invalid.dualview'), /JSON/],
@@ -208,26 +212,46 @@ describe('transactional project switching', () => {
         /embedded/,
       ],
       [file({ ...record, projectSettings: 'null' }), /settings/],
+      [withSettings({ comparisonMode: 'quad', quadViewSettings: {} }), /quad/],
       [
-        file({ ...record, projectSettings: '{"comparisonMode":"quad","quadViewSettings":{}}' }),
-        /quad/,
-      ],
-      [
-        file({
-          ...record,
-          projectSettings: '{"comparisonMode":"morphological","morphologicalSettings":{}}',
-        }),
+        withSettings({ comparisonMode: 'morphological', morphologicalSettings: {} }),
         /morphological/,
       ],
+      [withSettings({ gridTileSettings: { ...grid, tileSize: 0 } }), /tile/],
+      [withSettings({ gridTileSettings: { ...grid, tileSize: 257 } }), /tile/],
+      [withSettings({ gridTileSettings: { ...grid, animationSpeed: undefined } }), /speed/],
+      [withSettings({ gridTileSettings: { ...grid, animationSpeed: {} } }), /speed/],
       [
-        file({
-          ...record,
-          projectSettings: '{"comparisonMode":"grid-tile","gridTileSettings":{"tileSize":0}}',
-        }),
-        /tile/,
+        withSettings({ radialLoupeSettings: { ...defaults.radialLoupeSettings, radius: {} } }),
+        /loupe/,
       ],
-      [file({ ...record, projectSettings: '{"gridTileSettings":{"tileSize":257}}' }), /tile/],
-      [file({ ...record, projectSettings: '{"aspectRatioSettings":{}}' }), /aspect ratio/],
+      [
+        withSettings({
+          radialLoupeSettings: { ...defaults.radialLoupeSettings, magnification: {} },
+        }),
+        /loupe/,
+      ],
+      [
+        withSettings({
+          webglComparisonSettings: { ...defaults.webglComparisonSettings, amplification: {} },
+        }),
+        /WebGL/,
+      ],
+      [
+        withSettings({
+          webglComparisonSettings: { ...defaults.webglComparisonSettings, mode: {} },
+        }),
+        /WebGL/,
+      ],
+      [
+        withSettings({ pixelGridSettings: { ...defaults.pixelGridSettings, gridColor: {} } }),
+        /color/,
+      ],
+      [
+        withSettings({ scopesSettings: { ...defaults.scopesSettings, scopeSource: undefined } }),
+        /source/,
+      ],
+      [withSettings({ aspectRatioSettings: {} }), /aspect ratio/],
       [
         file({
           ...record,
@@ -249,10 +273,13 @@ describe('transactional project switching', () => {
     const legacy = await importProject(file(record))
     expect(await persistence.getState().loadProject(legacy)).toBe(true)
     expect(keyframes.getState().clipKeyframes.size).toBe(0)
-    const defaults = project.getInitialState()
+    expect(project.getState().gridTileSettings.animationSpeed).toBe(1)
+    expect(project.getState().radialLoupeSettings.radius).toBe(150)
     const settings = {
       quadViewSettings: defaults.quadViewSettings,
-      gridTileSettings: { ...defaults.gridTileSettings, tileSize: 8 },
+      radialLoupeSettings: { ...defaults.radialLoupeSettings, magnification: 6 },
+      webglComparisonSettings: { ...defaults.webglComparisonSettings, amplification: 3 },
+      gridTileSettings: { ...grid, tileSize: 8, animationSpeed: 1.5 },
       morphologicalSettings: { ...defaults.morphologicalSettings, operations: ['erosion'] },
     }
     const current = await importProject(
@@ -260,6 +287,9 @@ describe('transactional project switching', () => {
     )
     expect(await persistence.getState().loadProject(current)).toBe(true)
     expect(project.getState().gridTileSettings.tileSize).toBe(8)
+    expect(project.getState().gridTileSettings.animationSpeed).toBe(1.5)
+    expect(project.getState().radialLoupeSettings.magnification).toBe(6)
+    expect(project.getState().webglComparisonSettings.amplification).toBe(3)
     expect(project.getState().morphologicalSettings.operations).toEqual(['erosion'])
   })
 

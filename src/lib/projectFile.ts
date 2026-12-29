@@ -101,17 +101,39 @@ function validateComparisonSettings(settings: Record<string, unknown>) {
       !Number.isInteger(grid.tileSize) ||
       grid.tileSize < 8 ||
       grid.tileSize > 256 ||
-      (grid.animated && !Number.isFinite(grid.animationSpeed)))
+      !Number.isFinite(grid.animationSpeed))
   ) {
     throw new Error('Invalid grid tile size or speed')
   }
+  const loupe = settings.radialLoupeSettings
+  if (
+    loupe != null &&
+    (!isObject(loupe) ||
+      (loupe.radius !== undefined && !Number.isFinite(loupe.radius)) ||
+      (loupe.magnification !== undefined && !Number.isFinite(loupe.magnification)))
+  )
+    throw new Error('Invalid radial loupe settings')
+  const pixels = settings.pixelGridSettings
+  if (
+    pixels != null &&
+    (!isObject(pixels) || (pixels.gridColor !== undefined && typeof pixels.gridColor !== 'string'))
+  )
+    throw new Error('Invalid pixel grid color')
   const scopes = settings.scopesSettings
-  if (scopes != null && (!isObject(scopes) || !Number.isFinite(scopes.scopeIntensity)))
-    throw new Error('Invalid scope intensity')
+  if (
+    scopes != null &&
+    (!isObject(scopes) ||
+      !Number.isFinite(scopes.scopeIntensity) ||
+      typeof scopes.scopeSource !== 'string')
+  )
+    throw new Error('Invalid scope intensity or source')
   const webgl = settings.webglComparisonSettings
   if (
     webgl != null &&
-    (!isObject(webgl) || (webgl.webglZoom != null && !Number.isFinite(webgl.webglZoom)))
+    (!isObject(webgl) ||
+      (webgl.webglZoom != null && !Number.isFinite(webgl.webglZoom)) ||
+      (webgl.mode !== undefined && typeof webgl.mode !== 'string') ||
+      (webgl.amplification !== undefined && !Number.isFinite(webgl.amplification)))
   )
     throw new Error('Invalid WebGL comparison settings')
 }
