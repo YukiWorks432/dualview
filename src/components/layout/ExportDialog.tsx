@@ -1216,8 +1216,6 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
           // Just the transition
           totalDuration = transitionDuration
           break
-        default:
-          totalDuration = transitionDuration
       }
 
       // Ensure minimum duration
@@ -1250,9 +1248,48 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
       captureCanvas.height = height
       const ctx = captureCanvas.getContext('2d')!
 
-      // Helper to draw media to canvas
-      const drawToCanvas = (source: HTMLVideoElement | HTMLImageElement) => {
-        ctx.drawImage(source, 0, 0, width, height)
+      // MP4 と GIF で同じ出力時刻を同じ素材フレームに対応付ける。
+      const drawTransitionFrame = async (time: number) => {
+        let progress: number
+        let timeA = 0
+        let timeB = 0
+        switch (transitionExportMode) {
+          case 'sequential': {
+            // (4.6 - 4) / 0.6 は 1 未満になるため、終了時刻で B 単独の描画を確定する。
+            const end = durationA + transitionDuration
+            progress = time >= end ? 1 : (time - durationA) / transitionDuration
+            timeA = time < durationA ? time : Math.max(0, durationA - 0.001)
+            timeB = Math.max(0, time - end)
+            break
+          }
+          case 'overlap': {
+            const start = (totalDuration - transitionDuration) / 2
+            progress = (time - start) / transitionDuration
+            timeA = time
+            timeB = time - start
+            break
+          }
+          case 'loop': {
+            // 往復した後、次の周期まで0.1秒間はAを表示する。
+            const cycleTime = time % (2 * transitionDuration + 0.1)
+            progress = 1 - Math.abs(cycleTime - transitionDuration) / transitionDuration
+            break
+          }
+          case 'transition-only':
+            progress = time / transitionDuration
+            break
+        }
+
+        if (videoA && progress < 1) await seekVideoAndWait(videoA, timeA)
+        if (videoB && progress > 0) await seekVideoAndWait(videoB, timeB)
+        if (progress <= 0 || progress >= 1) {
+          ctx.drawImage(progress <= 0 ? mediaA : mediaB, 0, 0, width, height)
+          return
+        }
+        renderer.updateTexture('A', mediaA)
+        renderer.updateTexture('B', mediaB)
+        renderer.render(progress, transitionIntensity, time)
+        ctx.drawImage(renderer.getCanvas(), 0, 0)
       }
 
       setExportProgress({ status: 'encoding', progress: 5, message: 'Starting encode...' })
@@ -1282,110 +1319,7 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
         // Encode frames
         for (let i = 0; i < totalFrames; i++) {
           throwIfAborted(resources.signal)
-          const currentTime = (i / totalFrames) * totalDuration
-          let transitionProgress = 0
-          let showA = true
-          let showB = false
-          let timeA = 0
-          let timeB = 0
-
-          // Calculate what to show based on export mode
-          switch (transitionExportMode) {
-            case 'sequential': {
-              if (currentTime < durationA) {
-                // Phase 1: Show A
-                showA = true
-                showB = false
-                transitionProgress = 0
-                timeA = currentTime
-              } else if (currentTime < durationA + transitionDuration) {
-                // Phase 2: Transition
-                showA = true
-                showB = true
-                transitionProgress = (currentTime - durationA) / transitionDuration
-                timeA = Math.min(durationA - 0.001, durationA)
-                timeB = 0
-              } else {
-                // Phase 3: Show B
-                showA = false
-                showB = true
-                transitionProgress = 1
-                timeB = currentTime - durationA - transitionDuration
-              }
-              break
-            }
-            case 'overlap': {
-              const midPoint = totalDuration / 2
-              if (currentTime < midPoint - transitionDuration / 2) {
-                showA = true
-                showB = false
-                transitionProgress = 0
-                timeA = currentTime
-              } else if (currentTime > midPoint + transitionDuration / 2) {
-                showA = false
-                showB = true
-                transitionProgress = 1
-                timeB = currentTime - (midPoint - transitionDuration / 2)
-              } else {
-                showA = true
-                showB = true
-                transitionProgress =
-                  (currentTime - (midPoint - transitionDuration / 2)) / transitionDuration
-                timeA = currentTime
-                timeB = currentTime - (midPoint - transitionDuration / 2)
-              }
-              break
-            }
-            case 'loop': {
-              // A → transition → B → transition → loop
-              const cycleTime = currentTime % (transitionDuration * 2 + 0.1)
-              if (cycleTime < transitionDuration) {
-                showA = true
-                showB = true
-                transitionProgress = cycleTime / transitionDuration
-                timeA = 0
-                timeB = 0
-              } else {
-                showA = true
-                showB = true
-                transitionProgress = 1 - (cycleTime - transitionDuration) / transitionDuration
-                timeA = 0
-                timeB = 0
-              }
-              break
-            }
-            case 'transition-only': {
-              showA = true
-              showB = true
-              transitionProgress = currentTime / transitionDuration
-              timeA = 0
-              timeB = 0
-              break
-            }
-          }
-
-          // Seek videos if needed
-          if (showA && videoA) {
-            await seekVideoAndWait(videoA, timeA)
-          }
-          if (showB && videoB) {
-            await seekVideoAndWait(videoB, timeB)
-          }
-
-          // Render frame
-          if (showA && showB && transitionProgress > 0 && transitionProgress < 1) {
-            // WebGL transition
-            renderer.updateTexture('A', mediaA)
-            renderer.updateTexture('B', mediaB)
-            renderer.render(transitionProgress, transitionIntensity, currentTime)
-            ctx.drawImage(renderer.getCanvas(), 0, 0)
-          } else if (showB && (!showA || transitionProgress >= 1)) {
-            // Show B only
-            drawToCanvas(mediaB)
-          } else {
-            // Show A only
-            drawToCanvas(mediaA)
-          }
+          await drawTransitionFrame((i / totalFrames) * totalDuration)
 
           // Encode frame
           encodeCanvasFrame(encoder, captureCanvas, i, fps)
@@ -1424,65 +1358,7 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
 
         for (let i = 0; i < gifTotalFrames; i++) {
           throwIfAborted(resources.signal)
-          const currentTime = (i / gifTotalFrames) * totalDuration
-          let transitionProgress = 0
-          let showA = true
-          let showB = false
-          let timeA = 0
-          let timeB = 0
-
-          // Same logic as MP4 for calculating what to show
-          switch (transitionExportMode) {
-            case 'sequential': {
-              if (currentTime < durationA) {
-                showA = true
-                showB = false
-                transitionProgress = 0
-                timeA = currentTime
-              } else if (currentTime < durationA + transitionDuration) {
-                showA = true
-                showB = true
-                transitionProgress = (currentTime - durationA) / transitionDuration
-                timeA = durationA - 0.001
-                timeB = 0
-              } else {
-                showA = false
-                showB = true
-                transitionProgress = 1
-                timeB = currentTime - durationA - transitionDuration
-              }
-              break
-            }
-            case 'transition-only': {
-              showA = true
-              showB = true
-              transitionProgress = currentTime / transitionDuration
-              timeA = 0
-              timeB = 0
-              break
-            }
-            default: {
-              showA = true
-              showB = true
-              transitionProgress = currentTime / totalDuration
-              timeA = 0
-              timeB = 0
-            }
-          }
-
-          if (showA && videoA) await seekVideoAndWait(videoA, timeA)
-          if (showB && videoB) await seekVideoAndWait(videoB, timeB)
-
-          if (showA && showB && transitionProgress > 0 && transitionProgress < 1) {
-            renderer.updateTexture('A', mediaA)
-            renderer.updateTexture('B', mediaB)
-            renderer.render(transitionProgress, transitionIntensity, currentTime)
-            ctx.drawImage(renderer.getCanvas(), 0, 0)
-          } else if (showB && (!showA || transitionProgress >= 1)) {
-            drawToCanvas(mediaB)
-          } else {
-            drawToCanvas(mediaA)
-          }
+          await drawTransitionFrame((i / gifTotalFrames) * totalDuration)
 
           gifCtx.drawImage(captureCanvas, 0, 0, gifOptions.width, gifOptions.height)
           gifFrames.push(gifCtx.getImageData(0, 0, gifOptions.width, gifOptions.height))

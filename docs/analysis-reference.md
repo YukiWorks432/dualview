@@ -42,7 +42,15 @@ Zone Systemは0〜Xの露出区分、False Colorは露出レベルを疑似色�
 
 <h2 id="transitions">書き出しの切り替え効果とスイープ</h2>
 
-トランジションは、比較動画を書き出す際の切り替え表現として使います。
+MP4とGIFは同じタイミングで切り替わります。 / MP4 and GIF share the same transition timing.
+
+| FX         | 動作 / Behavior                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A → T → B  | Aの末尾とBの先頭をつないでからBを再生します。 / Play A, transition from its last frame to the first frame of B, then play B.                     |
+| Overlap    | 出力の中央で2本を重ね、切り替え開始時からBを再生します。 / Center the overlap on the output midpoint and start B when it begins.                 |
+| Loop A↔B   | 両方の先頭フレームを使って往復し、Aを0.1秒保って繰り返します。 / Alternate between the first frames and hold A for 0.1 seconds before repeating. |
+| Trans Only | 先頭フレーム間の切り替えだけを書き出します。 / Export a single transition between the first frames.                                              |
+
 分類と全バリエーションは[シェーダー一覧](../src/lib/webgl/shaders/index.ts)を参照してください。
 個数は更新されるため、ここでは用途で分類します。
 
