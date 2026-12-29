@@ -298,6 +298,64 @@ describe('保存状態と一時状態', () => {
     expect(JSON.parse(record.timelineState).currentTime).toBe(timeline.getState().currentTime)
   })
 
+  it.each(['保存待ち', '書き込み中'])(
+    '%sに複製・書き出しを開始した時点の編集を使う',
+    async (phase) => {
+      const state = persistence.getState()
+      const pending = deferred<void>()
+      if (phase === '書き込み中') {
+        db.save.mockImplementationOnce(async (record, blobs) => {
+          await pending.promise
+          write(record, blobs)
+        })
+        project.getState().setSliderPosition(30)
+        await vi.advanceTimersByTimeAsync(500)
+      }
+      expect(persistence.getState().saveStatus).toBe(phase === '書き込み中' ? 'saving' : 'saved')
+      const file = media.getState().files[0]
+      media.setState({
+        files: [
+          {
+            ...file,
+            reference: {
+              name: file.name,
+              size: file.file.size,
+              lastModified: file.file.lastModified,
+              type: file.file.type,
+            },
+          },
+        ],
+      })
+      state.updateProjectMetadata({ name: 'Snapshot' })
+      timeline.getState().addMarker('Before')
+      project.getState().setSliderPosition(75)
+      const exported = state.exportProject()
+      const copy = state.duplicateProject(state.currentProjectId!)
+      project.getState().setSliderPosition(90)
+      timeline.getState().addMarker('After')
+      const blob = await exported
+      pending.resolve()
+      const duplicate = await copy
+      const imported = await state.importProject(new File([blob], 'copy.dualview'))
+      for (const id of [imported, duplicate]) {
+        const record = db.records.get(id)!
+        expect(record.name).toBe(id === duplicate ? 'Snapshot (Copy)' : 'Snapshot')
+        const restored = await restore(record)
+        expect(restored.settings.sliderPosition).toBe(75)
+        expect(restored.timeline.markers).toMatchObject([{ label: 'Before' }])
+        expect(restored.files[0].needsRelink).toBe(true)
+        expect(db.blobs.get(id)?.size).toBe(0)
+      }
+      expect(project.getState().sliderPosition).toBe(90)
+      expect(persistence.getState().saveStatus).toBe('unsaved')
+      expect(JSON.parse(await (await state.exportProject(duplicate)).text()).project.name).toBe(
+        'Snapshot (Copy)',
+      )
+      await vi.advanceTimersByTimeAsync(500)
+      expect(JSON.parse((await stored()).projectSettings).sliderPosition).toBe(90)
+    },
+  )
+
   it('連続編集をまとめ、古い保存完了で新しい編集を保存済みにしない', async () => {
     const pending = deferred<void>()
     db.save.mockImplementationOnce(async (record, blobs) => {
