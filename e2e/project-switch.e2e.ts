@@ -136,6 +136,12 @@ test('不正な一覧項目を保持したまま正常な項目を検索し、�
     const { getProject, saveProjectWithMedia } = await import('/src/lib/indexedDB.ts')
     const store = usePersistenceStore.getState()
     const record = await getProject((await store.createNewProject('Healthy'))!)
+    for (let index = 0; index < 12; index++) {
+      await saveProjectWithMedia(
+        { ...record!, id: `older-${index}`, name: `Older ${index}`, updatedAt: index + 1 },
+        new Map(),
+      )
+    }
     await saveProjectWithMedia({ ...record!, id: 'broken', tags: JSON.parse('[42]') }, new Map())
     await saveProjectWithMedia(
       { ...record!, id: 'unindexed', updatedAt: JSON.parse('null') },
@@ -158,8 +164,13 @@ test('不正な一覧項目を保持したまま正常な項目を検索し、�
       buffer: Buffer.from(text),
     })
   }
+  await page
+    .getByRole('button', { name: 'Select project Older 0', exact: true })
+    .scrollIntoViewIfNeeded()
+  await expect(page.getByText(/invalid metadata: 2/)).not.toBeInViewport()
   await choose('{')
   await expect(page.getByRole('alert')).toContainText('JSON')
+  await expect(page.getByRole('alert')).toBeInViewport()
   await choose(data)
   await expect(page.getByRole('button', { name: 'Select project Recovered' })).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)

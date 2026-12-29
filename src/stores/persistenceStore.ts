@@ -842,8 +842,10 @@ async function blobToBase64(blob: Blob): Promise<string> {
 // Helper: Convert base64 to blob
 function base64ToBlob(base64: string, mimeType: string): Blob {
   // Handle data URLs
-  const base64Data = base64.includes(',') ? base64.split(',')[1] : base64
+  const base64Data = base64.startsWith('data:') ? base64.slice(base64.indexOf(',') + 1) : base64
   const byteCharacters = atob(base64Data)
+  // 空白や本体のない data URL も atob は空文字列として受理する。
+  if (byteCharacters.length === 0) throw new Error('Missing embedded media data')
   const byteNumbers = new Array(byteCharacters.length)
   for (let i = 0; i < byteCharacters.length; i++) {
     byteNumbers[i] = byteCharacters.charCodeAt(i)

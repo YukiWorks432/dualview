@@ -165,6 +165,11 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
             {error}. Please retry.
           </p>
         )}
+        {importError && (
+          <p role="alert" className="px-6 py-3 text-sm text-red-400">
+            Import failed. {importError}. Choose a valid .dualview file and retry.
+          </p>
+        )}
 
         <div className="flex flex-wrap items-center gap-3 border-b border-border px-6 py-3">
           <ButtonWithIcon
@@ -235,11 +240,6 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
         </div>
 
         <div className="flex-1 overflow-auto p-4">
-          {importError && (
-            <p role="alert" className="pb-3 text-sm text-red-400">
-              Import failed. {importError}. Choose a valid .dualview file and retry.
-            </p>
-          )}
           {invalidProjectCount > 0 && (
             <p role="status" className="pb-3 text-sm text-text-muted">
               Hidden projects with invalid metadata: {invalidProjectCount}. Their saved data is

@@ -66,7 +66,8 @@ function isTrack(value: unknown, mediaIds: Set<string>) {
     isObject(value) &&
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
-    (value.type == null || typeof value.type === 'string') &&
+    typeof value.type === 'string' &&
+    ['a', 'b', 'audio', 'text', 'media'].includes(value.type) &&
     (value.color == null || typeof value.color === 'string') &&
     Array.isArray(value.clips) &&
     value.clips.every(
@@ -75,10 +76,10 @@ function isTrack(value: unknown, mediaIds: Set<string>) {
         typeof clip.id === 'string' &&
         typeof clip.mediaId === 'string' &&
         mediaIds.has(clip.mediaId) &&
-        (clip.trackId == null || typeof clip.trackId === 'string') &&
+        clip.trackId === value.id &&
         (clip.label == null || typeof clip.label === 'string') &&
-        (clip.inPoint == null || Number.isFinite(clip.inPoint)) &&
-        (clip.outPoint == null || Number.isFinite(clip.outPoint)) &&
+        Number.isFinite(clip.inPoint) &&
+        Number.isFinite(clip.outPoint) &&
         (clip.speed == null || Number.isFinite(clip.speed)) &&
         Number.isFinite(clip.startTime) &&
         Number.isFinite(clip.endTime),
@@ -107,7 +108,7 @@ function validateTimeline(timeline: Record<string, unknown>, mediaIds: Set<strin
         !timeline.markers.every(
           (marker: unknown) =>
             isObject(marker) &&
-            (marker.id == null || typeof marker.id === 'string') &&
+            typeof marker.id === 'string' &&
             (marker.color == null || typeof marker.color === 'string') &&
             Number.isFinite(marker.time) &&
             typeof marker.label === 'string',
@@ -200,7 +201,11 @@ function validateComparisonSettings(settings: Record<string, unknown>) {
   if (
     loupe &&
     ((loupe.radius !== undefined && !inRange(loupe.radius, 50, 300)) ||
-      (loupe.magnification !== undefined && !inRange(loupe.magnification, 2, 16)))
+      (loupe.magnification !== undefined && !inRange(loupe.magnification, 2, 16)) ||
+      (loupe.lockedPosition != null &&
+        (!isObject(loupe.lockedPosition) ||
+          !Number.isFinite(loupe.lockedPosition.x) ||
+          !Number.isFinite(loupe.lockedPosition.y))))
   )
     throw new Error('Invalid radial loupe settings')
   readGroup(settings.pixelGridSettings, defaults.pixelGridSettings, 'pixel grid color')
@@ -211,11 +216,29 @@ function validateComparisonSettings(settings: Record<string, unknown>) {
   )
   if (scopes && (scopes.scopeIntensity === undefined || scopes.scopeSource === undefined))
     throw new Error('Invalid scope intensity or source')
-  readGroup(settings.webglComparisonSettings, defaults.webglComparisonSettings, 'WebGL comparison')
+  const webgl = readGroup(
+    settings.webglComparisonSettings,
+    defaults.webglComparisonSettings,
+    'WebGL comparison',
+  )
+  if (webgl?.webglZoom !== undefined && !inRange(webgl.webglZoom, 1, 10))
+    throw new Error('Invalid WebGL zoom')
+  const roi = webgl?.roi
+  if (
+    roi != null &&
+    (!isObject(roi) || ![roi.x, roi.y, roi.width, roi.height].every(Number.isFinite))
+  )
+    throw new Error('Invalid WebGL region')
   const output = readGroup(settings.exportSettings, defaults.exportSettings, 'export settings')
   if (
     output &&
-    ((output.gifPreset !== undefined && typeof output.gifPreset !== 'string') ||
+    ((output.format !== undefined &&
+      output.format !== 'webm' &&
+      output.format !== 'mp4' &&
+      output.format !== 'gif') ||
+      (output.gifPreset !== undefined &&
+        (typeof output.gifPreset !== 'string' ||
+          !['small', 'medium', 'large', 'hd'].includes(output.gifPreset))) ||
       (output.sliderPosition !== undefined && !inRange(output.sliderPosition, 0, 100)) ||
       [output.videoLoops, output.sweepsPerLoop].some(
         (count) => count !== undefined && (!Number.isInteger(count) || !inRange(count, 1, 10)),
@@ -242,8 +265,7 @@ export function parseProjectFile(text: string) {
         isObject(item) &&
         typeof item.id === 'string' &&
         typeof item.type === 'string' &&
-        typeof item.data === 'string' &&
-        item.data.length > 0,
+        typeof item.data === 'string',
     )
   )
     throw new Error('Invalid embedded media')

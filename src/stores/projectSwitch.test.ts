@@ -194,8 +194,10 @@ describe('transactional project switching', () => {
       projectSettings: '{}',
       keyframeData: '{',
     }
-    const file = (project: unknown, version = 1) =>
-      new File([JSON.stringify({ version, project, mediaFiles: [] })], 'import.dualview')
+    const file = (project: unknown, version = 1, mediaFiles: unknown[] = []) =>
+      new File([JSON.stringify({ version, project, mediaFiles })], 'import.dualview')
+    const embedded = (data: string) =>
+      file(db.records.get('A'), 1, [{ id: 'A-media-0', type: 'image/png', data }])
     const defaults = project.getInitialState()
     const withSettings = (settings: object) =>
       file({ ...record, projectSettings: JSON.stringify(settings) })
@@ -214,6 +216,27 @@ describe('transactional project switching', () => {
     }
     const withReference = (changes: object) =>
       file({ ...record, mediaManifest: [{ ...reference, ...changes }] }, 2)
+    const track = timeline.getInitialState().tracks[0]
+    const withClip = (changes: object) => {
+      const clip = {
+        id: 'clip',
+        mediaId: reference.id,
+        trackId: track.id,
+        startTime: 0,
+        endTime: 2,
+        inPoint: 0,
+        outPoint: 2,
+        ...changes,
+      }
+      return file(
+        {
+          ...record,
+          mediaManifest: [reference],
+          timelineState: JSON.stringify({ tracks: [{ ...track, clips: [clip] }] }),
+        },
+        2,
+      )
+    }
     const grid = { ...defaults.gridTileSettings, animated: false }
     const { importProject } = persistence.getState()
     for (const [bad, reason] of [
@@ -223,6 +246,9 @@ describe('transactional project switching', () => {
       [file({ ...record, tags: [1] }), /tags/],
       [file({ ...record, mediaManifest: {} }), /manifest/],
       [file(db.records.get('A')), /missing embedded/i],
+      [embedded(''), /missing embedded media data/i],
+      [embedded('  '), /missing embedded media data/i],
+      [embedded('data:image/png;base64,'), /missing embedded media data/i],
       [file({ ...db.records.get('A'), mediaManifest: [] }), /timeline/],
       [file({ ...record, mediaManifest: [reference, reference] }, 2), /duplicate media/i],
       [withReference({ width: {} }), /manifest/],
@@ -235,6 +261,15 @@ describe('transactional project switching', () => {
       ],
       [file({ ...record, projectSettings: 'null' }), /settings/],
       [withSettings({ comparisonMode: 'blend', blendMode: {} }), /blend/],
+      [withSettings({ exportSettings: { format: 'gif', gifPreset: 'unknown' } }), /export/],
+      [withSettings({ exportSettings: { format: 'unknown' } }), /export/],
+      [withSettings({ webglComparisonSettings: { webglZoom: 0 } }), /WebGL/],
+      [withSettings({ webglComparisonSettings: { roi: { x: 0, y: 0 } } }), /WebGL/],
+      [withSettings({ radialLoupeSettings: { lockedPosition: { x: 5 } } }), /loupe/],
+      [withTimeline({ markers: [{ time: 1, label: 'Marker' }] }), /timeline/],
+      [withClip({ trackId: 'other' }), /timeline/],
+      [withClip({ inPoint: undefined }), /timeline/],
+      [withClip({ outPoint: undefined }), /timeline/],
       [
         withSettings({ exportSettings: { ...defaults.exportSettings, sliderPosition: {} } }),
         /export/,
