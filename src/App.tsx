@@ -289,11 +289,14 @@ export default function App() {
     e.preventDefault()
   }
 
-  const projectSelector = (
-    <ProjectSelector
-      isOpen={isProjectSelectorOpen}
-      onClose={() => setIsProjectSelectorOpen(false)}
-    />
+  const dialogs = (
+    <>
+      <KeyboardShortcutsHelp isOpen={shortcutsHelp.isOpen} onClose={shortcutsHelp.close} />
+      <ProjectSelector
+        isOpen={isProjectSelectorOpen}
+        onClose={() => setIsProjectSelectorOpen(false)}
+      />
+    </>
   )
 
   if (needsProjectSelection) {
@@ -309,7 +312,7 @@ export default function App() {
           <Button title="Open Projects" onClick={() => setIsProjectSelectorOpen(true)}>
             Open Projects
           </Button>
-          {projectSelector}
+          {dialogs}
         </main>
       </SurfaceProvider>
     )
@@ -389,9 +392,7 @@ export default function App() {
             />
           </Suspense>
         )}
-        <KeyboardShortcutsHelp isOpen={shortcutsHelp.isOpen} onClose={shortcutsHelp.close} />
-
-        {projectSelector}
+        {dialogs}
       </div>
     </SurfaceProvider>
   )
