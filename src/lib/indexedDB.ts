@@ -201,30 +201,14 @@ export async function getProject(id: string): Promise<ProjectRecord | null> {
   })
 }
 
-/**
- * Get all projects, sorted by updatedAt descending
- */
+// updatedAt インデックスに載らない項目も取得し、一覧側で検査してから並べ替える。
 export async function getAllProjects(): Promise<ProjectRecord[]> {
   const database = await getDB()
-
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction(['projects'], 'readonly')
-    const store = transaction.objectStore('projects')
-    const index = store.index('updatedAt')
-    const request = index.openCursor(null, 'prev') // descending order
-
-    const projects: ProjectRecord[] = []
-
+    const request = database.transaction('projects', 'readonly').objectStore('projects').getAll()
     request.onerror = () => reject(request.error)
-    request.onsuccess = () => {
-      const cursor = request.result
-      if (cursor) {
-        projects.push(cursor.value)
-        cursor.continue()
-      } else {
-        resolve(projects)
-      }
-    }
+    // 同じ更新日時の項目は、従来の降順カーソルと同じID順にする。
+    request.onsuccess = () => resolve(request.result.reverse())
   })
 }
 

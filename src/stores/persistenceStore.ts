@@ -654,6 +654,7 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
             Number.isFinite(r.createdAt) &&
             Number.isFinite(r.updatedAt),
         )
+        .sort((a, b) => b.updatedAt - a.updatedAt)
         .map((r) => ({
           id: r.id,
           name: r.name,

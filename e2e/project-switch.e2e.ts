@@ -137,12 +137,16 @@ test('不正な一覧項目を保持したまま正常な項目を検索し、�
     const store = usePersistenceStore.getState()
     const record = await getProject((await store.createNewProject('Healthy'))!)
     await saveProjectWithMedia({ ...record!, id: 'broken', tags: JSON.parse('[42]') }, new Map())
+    await saveProjectWithMedia(
+      { ...record!, id: 'unindexed', updatedAt: JSON.parse('null') },
+      new Map(),
+    )
     return JSON.stringify({ version: 1, project: { ...record, name: 'Recovered' }, mediaFiles: [] })
   })
   await page.reload()
   await expect.poll(async () => (await projectSnapshot(page)).id).toBeTruthy()
   await page.getByTitle('Open Projects', { exact: true }).click()
-  await expect(page.getByText(/invalid metadata: 1/)).toBeVisible()
+  await expect(page.getByText(/invalid metadata: 2/)).toBeVisible()
   const choose = async (text: string) => {
     const chooser = page.waitForEvent('filechooser')
     await page.getByRole('button', { name: 'Import', exact: true }).click()
@@ -168,6 +172,12 @@ test('不正な一覧項目を保持したまま正常な項目を検索し、�
       async () => (await (await import('/src/lib/indexedDB.ts')).getProject('broken'))?.tags,
     ),
   ).toEqual([42])
+  expect(
+    await page.evaluate(
+      async () =>
+        (await (await import('/src/lib/indexedDB.ts')).getProject('unindexed'))?.updatedAt,
+    ),
+  ).toBeNull()
 })
 
 test('shows a failed load in the project dialog and allows retry without losing the current edit', async ({

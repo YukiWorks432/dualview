@@ -1,3 +1,4 @@
+import { ASPECT_RATIO_PRESETS } from '../stores/projectStore'
 import type { MediaManifestEntry } from './indexedDB'
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -54,6 +55,7 @@ function isTrack(value: unknown) {
   return (
     isObject(value) &&
     typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
     Array.isArray(value.clips) &&
     value.clips.every(
       (clip: unknown) =>
@@ -105,6 +107,15 @@ export function parseProjectFile(text: string) {
     throw new Error('Invalid timeline tracks, clips or markers')
   }
   const settings = parseObject(projectSettings, 'project settings')
+  const aspect = settings.aspectRatioSettings
+  if (
+    aspect != null &&
+    (!isObject(aspect) ||
+      typeof aspect.preset !== 'string' ||
+      !Object.hasOwn(ASPECT_RATIO_PRESETS, aspect.preset))
+  ) {
+    throw new Error('Invalid aspect ratio preset')
+  }
   if (settings.sliderPosition != null && !Number.isFinite(settings.sliderPosition))
     throw new Error('Invalid slider position')
   return {

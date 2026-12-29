@@ -191,6 +191,7 @@ describe('transactional project switching', () => {
       ...db.records.get('A')!,
       timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks }),
       mediaManifest: [],
+      projectSettings: '{}',
       keyframeData: '{',
     }
     const file = (project: unknown, version = 1) =>
@@ -207,6 +208,16 @@ describe('transactional project switching', () => {
         /embedded/,
       ],
       [file({ ...project, projectSettings: 'null' }), /settings/],
+      [file({ ...project, projectSettings: '{"aspectRatioSettings":{}}' }), /aspect ratio/],
+      [
+        file({
+          ...project,
+          timelineState: JSON.stringify({
+            tracks: [{ ...timeline.getInitialState().tracks[0], name: {} }],
+          }),
+        }),
+        /timeline/,
+      ],
       [file({ ...project, timelineState: '{"tracks":[{}]}' }), /timeline/],
     ] as const) {
       await expect(importProject(bad)).rejects.toThrow(reason)
