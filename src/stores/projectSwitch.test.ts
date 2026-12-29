@@ -184,6 +184,45 @@ afterEach(() => {
 })
 
 describe('transactional project switching', () => {
+  it('不完全なファイルを保存せず、現在の編集と履歴を維持して再試行できる', async () => {
+    await openA()
+    editA()
+    const project = {
+      ...db.records.get('A')!,
+      timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks }),
+      mediaManifest: [],
+      keyframeData: '{',
+    }
+    const file = (project: unknown, version = 1) =>
+      new File([JSON.stringify({ version, project, mediaFiles: [] })], 'import.dualview')
+    const { importProject } = persistence.getState()
+    for (const [bad, reason] of [
+      [new File(['{'], 'invalid.dualview'), /JSON/],
+      [file({ ...project, name: null }), /name/],
+      [file({ ...project, description: 0 }), /description/],
+      [file({ ...project, tags: [1] }), /tags/],
+      [file({ ...project, mediaManifest: {} }), /manifest/],
+      [
+        new File([JSON.stringify({ version: 2, project, mediaFiles: {} })], 'bad.dualview'),
+        /embedded/,
+      ],
+      [file({ ...project, projectSettings: 'null' }), /settings/],
+      [file({ ...project, timelineState: '{"tracks":[{}]}' }), /timeline/],
+    ] as const) {
+      await expect(importProject(bad)).rejects.toThrow(reason)
+    }
+    expect(db.save).not.toHaveBeenCalled()
+    expect([...db.records.keys()]).toEqual(['A'])
+    expect(persistence.getState().currentProjectId).toBe('A')
+    expect(clips()[0].endTime).toBe(8)
+    expect(history.getState().canUndo()).toBe(true)
+    for (const version of [1, 2]) {
+      const id = await importProject(file(project, version))
+      expect(await persistence.getState().loadProject(id)).toBe(true)
+      expect(keyframes.getState().clipKeyframes.size).toBe(0)
+    }
+  })
+
   it('restores saved time and speed without carrying reverse playback into the loaded session', async () => {
     await openA()
     const b = storedProject('B')

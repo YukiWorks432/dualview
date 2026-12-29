@@ -53,6 +53,7 @@ function formatBytes(bytes: number): string {
 export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
   const {
     projects,
+    invalidProjectCount,
     currentProjectId,
     isLoading,
     error,
@@ -65,6 +66,7 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
     importProject,
   } = usePersistenceStore()
 
+  const [importError, setImportError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
@@ -122,11 +124,12 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
       const file = (event.target as HTMLInputElement).files?.[0]
       if (!file) return
 
+      setImportError(null)
       setIsImporting(true)
       try {
         await importProject(file)
       } catch (error) {
-        console.error('Import failed:', error)
+        setImportError(error instanceof Error ? error.message : 'Could not read the project file')
       } finally {
         setIsImporting(false)
       }
@@ -232,6 +235,17 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
         </div>
 
         <div className="flex-1 overflow-auto p-4">
+          {importError && (
+            <p role="alert" className="pb-3 text-sm text-red-400">
+              Import failed. {importError}. Choose a valid .dualview file and retry.
+            </p>
+          )}
+          {invalidProjectCount > 0 && (
+            <p role="status" className="pb-3 text-sm text-text-muted">
+              Hidden projects with invalid metadata: {invalidProjectCount}. Their saved data is
+              unchanged.
+            </p>
+          )}
           {isLoading && (
             <div className="flex items-center justify-center py-12" aria-live="polite">
               <Loader2 className="h-8 w-8 animate-spin text-accent" aria-hidden="true" />
