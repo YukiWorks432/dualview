@@ -1,9 +1,9 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGMw7lj1nxLMMGrAqAGjBgwXAwAp1mQfKRGmRQAAAABJRU5ErkJggg=='
 
-test('参照素材の再読込と再指定でクリップを保持し、動画本体を保存しない', async ({ page }) => {
+async function openEditor(page: Page) {
   await page.goto('/')
   await expect
     .poll(() =>
@@ -13,6 +13,10 @@ test('参照素材の再読込と再指定でクリップを保持し、動画�
       }),
     )
     .toBeTruthy()
+}
+
+test('参照素材の再読込と再指定でクリップを保持し、動画本体を保存しない', async ({ page }) => {
+  await openEditor(page)
   const snapshot = await page.evaluate(async (data) => {
     const { useMediaStore } = await import('/src/stores/mediaStore.ts')
     const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
@@ -65,15 +69,7 @@ test('参照素材の再読込と再指定でクリップを保持し、動画�
 })
 
 test('旧第1版の素材入りプロジェクトを読み込み、素材入りのまま書き出せる', async ({ page }) => {
-  await page.goto('/')
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
-        return usePersistenceStore.getState().currentProjectId
-      }),
-    )
-    .toBeTruthy()
+  await openEditor(page)
   const result = await page.evaluate(async (data) => {
     const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
     const { useMediaStore } = await import('/src/stores/mediaStore.ts')
@@ -107,6 +103,79 @@ test('旧第1版の素材入りプロジェクトを読み込み、素材入り�
   expect(result.dimensions).toEqual([16, 16])
   expect(result.version).toBe(1)
   expect(result.mediaFiles[0].data.split(',').at(-1)).toBe(png)
+})
+
+test('参照と埋め込みを同時に書き出し、参照を再指定してもトリムを維持する', async ({ page }) => {
+  await openEditor(page)
+  const result = await page.evaluate(async (data) => {
+    const { usePersistenceStore: store } = await import('/src/stores/persistenceStore.ts')
+    const { useMediaStore: media } = await import('/src/stores/mediaStore.ts')
+    const { useTimelineStore: timeline } = await import('/src/stores/timelineStore.ts')
+    const bytes = Uint8Array.from(atob(data), (byte) => byte.charCodeAt(0))
+    const linked = (await media
+      .getState()
+      .addFile(new File([bytes], 'link.png', { type: 'image/png' })))!
+    const embedded = (await media
+      .getState()
+      .addFile(new File([bytes], 'paste.png', { type: 'image/png' })))!
+    media.setState({
+      files: media
+        .getState()
+        .files.map((file) => (file.id === embedded.id ? { ...file, reference: undefined } : file)),
+    })
+    timeline.getState().addClip('track-a', linked.id, 0, 10)
+    const clip = timeline.getState().tracks.flatMap((track) => track.clips)[0]
+    timeline.getState().trimClip(clip.id, 'end', 7)
+    const blob = await store.getState().exportProject()
+    const output = JSON.parse(await blob.text())
+    const id = await store.getState().importProject(new File([blob], 'mixed.dualview'))
+    await store.getState().loadProject(id)
+    return {
+      version: output.version,
+      files: output.mediaFiles.map((file: { name: string }) => file.name),
+      embedded: media.getState().files.find((file) => file.id === embedded.id)?.status,
+    }
+  }, png)
+  expect(result).toEqual({ version: 2, files: ['paste.png'], embedded: 'ready' })
+  const input = page.getByLabel('link.pngを再指定', { exact: true })
+  await input.setInputFiles({
+    name: 'link.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(png, 'base64'),
+  })
+  await expect(input).toHaveCount(0)
+  const clips = await page.evaluate(async () =>
+    (await import('/src/stores/timelineStore.ts')).useTimelineStore
+      .getState()
+      .tracks.flatMap((track) => track.clips),
+  )
+  expect(clips).toMatchObject([{ startTime: 0, endTime: 7 }])
+})
+
+test('書き出し失敗を表示し、保存前の名前で再試行できる', async ({ page }) => {
+  await openEditor(page)
+  await page.evaluate(async () => {
+    const { usePersistenceStore: store } = await import('/src/stores/persistenceStore.ts')
+    await store.getState().createNewProject('Original')
+    const { exportProject } = store.getState()
+    store.setState({
+      _autoSaveDelay: 60000,
+      exportProject: async () => {
+        store.setState({ exportProject })
+        throw new Error('read failed')
+      },
+    })
+    store.getState().updateProjectMetadata({ name: 'Renamed' })
+  })
+  await page.getByTitle('Open Projects', { exact: true }).click()
+  await page.getByRole('button', { name: 'Select project Original' }).click()
+  const button = page.getByRole('button', { name: 'Export Original' })
+  await button.click()
+  await expect(page.getByRole('alert')).toContainText('Could not export')
+  const download = page.waitForEvent('download')
+  await button.click()
+  expect((await download).suggestedFilename()).toBe('Renamed.dualview')
+  await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
 for (const count of [1, 2]) {

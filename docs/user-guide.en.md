@@ -206,6 +206,8 @@ Projects can be duplicated or deleted; built-in and custom templates are also su
 After deleting the active project, choose where to save your next edits. If you closed the list,
 use `Open Projects` to reopen a saved project or select `New Project` to start a new one.
 
+Duplicating or exporting the active project includes edits made up to that moment, even before autosave finishes. Other projects use their saved contents.
+
 A `.dualview` version 2 project is JSON containing references to local media. Keep and share those
 source files separately and reconnect them when opening the project. Embedded media from version 1
 projects or URL/paste imports is still included. Version 1 files remain readable.

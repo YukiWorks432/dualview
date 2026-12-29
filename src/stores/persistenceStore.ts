@@ -174,8 +174,32 @@ function selectMediaManifestEntry(f: MediaFile): MediaManifestEntry {
   }
 }
 
-function getMediaManifest(files = useMediaStore.getState().files): MediaManifestEntry[] {
-  return files.map(selectMediaManifestEntry)
+function captureProject(metadata: ProjectMetadata) {
+  const files = useMediaStore.getState().files
+  const projectRecord: ProjectRecord = {
+    ...metadata,
+    createdAt: metadata.createdAt.getTime(),
+    updatedAt: Date.now(),
+    timelineState: serializeTimelineState(),
+    projectSettings: serializeProjectSettings(),
+    keyframeData: serializeKeyframeData(),
+    mediaManifest: files.map(selectMediaManifestEntry),
+  }
+  const mediaBlobs = new Map<string, Blob>()
+  for (const file of files) {
+    if (file.file && !file.reference) mediaBlobs.set(file.id, file.file)
+  }
+  return { projectRecord, mediaBlobs }
+}
+
+async function projectForCopy(id: string, { currentProjectId, projectMetadata }: PersistenceStore) {
+  if (id === currentProjectId) {
+    if (!projectMetadata) throw new Error('No active project')
+    return captureProject(projectMetadata)
+  }
+  const projectRecord = await getProject(id)
+  if (!projectRecord) throw new Error('Project not found')
+  return { projectRecord, mediaBlobs: await getProjectMediaBlobs(id) }
 }
 
 function samePersistedMedia(files: MediaFile[], previous: MediaFile[]): boolean {
@@ -453,37 +477,12 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
     const sequence = ++saveSequence
     const session = projectSession.capture()
     const changeRevision = state._changeRevision
-    const metadata = { ...state.projectMetadata }
-    const timelineState = serializeTimelineState()
-    const projectSettings = serializeProjectSettings()
-    const keyframeData = serializeKeyframeData()
-    const mediaFiles = [...useMediaStore.getState().files]
-    const mediaManifest = getMediaManifest(mediaFiles)
-    const mediaBlobs = new Map<string, Blob>()
-
-    for (const file of mediaFiles) {
-      if (file.file && !file.reference) {
-        mediaBlobs.set(file.id, file.file)
-      }
-    }
-
+    const { projectRecord, mediaBlobs } = captureProject(state.projectMetadata)
     set({ saveStatus: 'saving', error: null })
 
     try {
       const thumbnail = await state._captureProjectThumbnail()
-      const projectRecord: ProjectRecord = {
-        id: projectId,
-        name: metadata.name,
-        description: metadata.description,
-        tags: metadata.tags,
-        createdAt: metadata.createdAt.getTime(),
-        updatedAt: Date.now(),
-        thumbnail,
-        timelineState,
-        projectSettings,
-        mediaManifest,
-        keyframeData,
-      }
+      projectRecord.thumbnail = thumbnail
       const result = await enqueuePersistenceWrite(async () => {
         if (
           deletingProjectIds.has(projectId) ||
@@ -607,11 +606,7 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
       throw new Error('IndexedDB not available')
     }
 
-    // Load the original project
-    const original = await getProject(projectId)
-    if (!original) {
-      throw new Error('Project not found')
-    }
+    const { projectRecord: original, mediaBlobs } = await projectForCopy(projectId, get())
 
     // Create new project with duplicated data
     const newId = uuidv4()
@@ -625,7 +620,6 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
       updatedAt: now,
     }
 
-    const mediaBlobs = await getProjectMediaBlobs(projectId)
     await enqueuePersistenceWrite(() => saveProjectWithMedia(duplicateRecord, mediaBlobs))
 
     await get().refreshProjectList()
@@ -673,12 +667,7 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
       throw new Error('No project to export')
     }
 
-    const projectRecord = await getProject(id)
-    if (!projectRecord) {
-      throw new Error('Project not found')
-    }
-
-    const mediaBlobs = await getProjectMediaBlobs(id)
+    const { projectRecord, mediaBlobs } = await projectForCopy(id, get())
 
     // Build export package
     const exportData = {

@@ -68,6 +68,7 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  const [copyError, setCopyError] = useState<string | null>(null)
   const [isExporting, setIsExporting] = useState(false)
   const [isImporting, setIsImporting] = useState(false)
 
@@ -94,11 +95,27 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
     }
   }
 
+  const handleDuplicateProject = async (projectId: string) => {
+    setCopyError(null)
+    try {
+      await duplicateProject(projectId)
+    } catch {
+      setCopyError(
+        'Could not duplicate the project. Check available browser storage and try again.',
+      )
+    }
+  }
+
   const handleExportProject = async (projectId: string) => {
+    setCopyError(null)
     setIsExporting(true)
     try {
+      const { currentProjectId, projectMetadata } = usePersistenceStore.getState()
+      const project =
+        currentProjectId === projectId
+          ? projectMetadata
+          : projects.find((item) => item.id === projectId)
       const blob = await exportProject(projectId)
-      const project = projects.find((item) => item.id === projectId)
       const filename = `${project?.name || 'project'}.dualview`
 
       const url = URL.createObjectURL(blob)
@@ -107,8 +124,8 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
       anchor.download = filename
       anchor.click()
       URL.revokeObjectURL(url)
-    } catch (error) {
-      console.error('Export failed:', error)
+    } catch {
+      setCopyError('Could not export the project. Please try again.')
     } finally {
       setIsExporting(false)
     }
@@ -157,6 +174,11 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
           </div>
         </div>
 
+        {copyError && (
+          <p role="alert" className="px-6 py-3 text-sm text-red-400">
+            {copyError}
+          </p>
+        )}
         {error && (
           <p role="alert" className="px-6 py-3 text-sm text-red-400">
             {error}. Please retry.
@@ -210,14 +232,15 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
 
         <div className="border-b border-border px-6 py-3 text-xs leading-relaxed text-text-muted">
           <p>
-            Projects and media are saved in this browser so you can continue later. Deleting a
-            project here removes its saved DualView copy, not your original files.
+            Projects are saved in this browser so you can continue later. Deleting a project here
+            removes its saved DualView copy, not your original files.
           </p>
           <p className="mt-2">
             <strong className="font-semibold text-text-secondary">
-              .dualview files include the media.
+              Share referenced files separately.
             </strong>{' '}
-            Share them with the same care as the original files.
+            A .dualview file keeps local file references and may also contain embedded media, such
+            as pasted images.
           </p>
           <a
             href="/privacy/#local-storage"
@@ -267,7 +290,7 @@ export function ProjectSelector({ isOpen, onClose }: ProjectSelectorProps) {
                 onDelete={() => setDeleteConfirmId(project.id)}
                 onConfirmDelete={() => handleDeleteProject(project.id)}
                 onCancelDelete={() => setDeleteConfirmId(null)}
-                onDuplicate={() => duplicateProject(project.id)}
+                onDuplicate={() => handleDuplicateProject(project.id)}
                 onExport={() => handleExportProject(project.id)}
               />
             ))}
