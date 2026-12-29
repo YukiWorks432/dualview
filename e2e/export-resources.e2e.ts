@@ -205,55 +205,64 @@ async function inspectVideo(page: Page, bytes: Buffer, mime: string, time = 0.25
     { bytes: Array.from(bytes), mime, time },
   )
 }
-async function inspectGif(page: Page, bytes: Buffer) {
-  return page.evaluate(async (bytes) => {
-    // Chromium's native decoder checks the actual encoded frames and their timing.
-    const ImageDecoder = (window as unknown as { ImageDecoder: new (config: object) => any })
-      .ImageDecoder
-    const decoder = new ImageDecoder({ data: new Uint8Array(bytes), type: 'image/gif' })
-    try {
-      await decoder.tracks.ready
-      const count = decoder.tracks.selectedTrack.frameCount
-      let duration = 0
-      let sample: number[] = []
-      let right: number[] = []
-      let first: number[] = []
-      let last: number[] = []
-      let width = 0
-      let height = 0
-      for (let index = 0; index < count; index++) {
-        const { image } = await decoder.decode({ frameIndex: index })
-        try {
-          duration += image.duration
-          width = image.displayWidth
-          height = image.displayHeight
-          if (index === 0 || index === 3 || index === count - 1) {
-            const canvas = document.createElement('canvas')
-            canvas.width = width
-            canvas.height = height
-            const context = canvas.getContext('2d')!
-            context.drawImage(image, 0, 0)
-            const pixel = Array.from(
-              context.getImageData(Math.round(width * 0.2), Math.round(height * 0.5), 1, 1).data,
+async function inspectGif(page: Page, bytes: Buffer, times: number[] = []) {
+  return page.evaluate(
+    async ({ bytes, times }) => {
+      const samples: number[][] = []
+      // Chromium's native decoder checks the actual encoded frames and their timing.
+      const ImageDecoder = (window as unknown as { ImageDecoder: new (config: object) => any })
+        .ImageDecoder
+      const decoder = new ImageDecoder({ data: new Uint8Array(bytes), type: 'image/gif' })
+      try {
+        await decoder.tracks.ready
+        const count = decoder.tracks.selectedTrack.frameCount
+        let duration = 0
+        let sample: number[] = []
+        let right: number[] = []
+        let first: number[] = []
+        let last: number[] = []
+        let width = 0
+        let height = 0
+        for (let index = 0; index < count; index++) {
+          const { image } = await decoder.decode({ frameIndex: index })
+          try {
+            duration += image.duration
+            width = image.displayWidth
+            height = image.displayHeight
+            const requested = times.some(
+              (time) => time * 1e6 >= duration - image.duration && time * 1e6 < duration,
             )
-            if (index === 3) {
-              sample = pixel
-              right = Array.from(
-                context.getImageData(Math.round(width * 0.9), Math.round(height * 0.5), 1, 1).data,
+            if (requested || index === 0 || index === 3 || index === count - 1) {
+              const canvas = document.createElement('canvas')
+              canvas.width = width
+              canvas.height = height
+              const context = canvas.getContext('2d')!
+              context.drawImage(image, 0, 0)
+              const pixel = Array.from(
+                context.getImageData(Math.round(width * 0.2), Math.round(height * 0.5), 1, 1).data,
               )
+              if (index === 3) {
+                sample = pixel
+                right = Array.from(
+                  context.getImageData(Math.round(width * 0.9), Math.round(height * 0.5), 1, 1)
+                    .data,
+                )
+              }
+              if (requested) samples.push(pixel)
+              if (index === 0) first = pixel
+              if (index === count - 1) last = pixel
             }
-            if (index === 0) first = pixel
-            if (index === count - 1) last = pixel
+          } finally {
+            image.close()
           }
-        } finally {
-          image.close()
         }
+        return { count, duration, width, height, sample, right, first, last, samples }
+      } finally {
+        decoder.close()
       }
-      return { count, duration, width, height, sample, right, first, last }
-    } finally {
-      decoder.close()
-    }
-  }, Array.from(bytes))
+    },
+    { bytes: Array.from(bytes), times },
+  )
 }
 function isColor(pixel: number[], color: 'red' | 'blue') {
   const expected = color === 'red' ? [240, 32, 32] : [32, 32, 240]
@@ -453,6 +462,66 @@ test('ProRes retains Image/PDF output and refuses every animated path', async ({
   const pdf = await download(page, 'Generate PDF', info, 'prores.pdf')
   expect(pdf.toString('ascii', 0, 5)).toBe('%PDF-')
   expect(pdf.toString('latin1')).toContain('/Subtype /Image')
+  await released(page)
+})
+
+for (const mode of ['Loop A↔B', 'Overlap']) {
+  test(`MP4とGIFで ${mode} の切り替え時刻と素材位置を保つ`, async ({ page }, info) => {
+    test.slow()
+    await observeResources(page)
+    await page.setViewportSize({ width: 1440, height: 1100 })
+    await page.goto('/')
+    await waitForProject(page)
+    await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+    const loop = mode === 'Loop A↔B'
+    await upload(page, 'A', path.join(process.cwd(), 'e2e/fixtures/transition-red.webm'))
+    await upload(
+      page,
+      'B',
+      path.join(
+        process.cwd(),
+        'e2e/fixtures',
+        loop ? 'transition-blue.webm' : 'playback-colors.webm',
+      ),
+    )
+    await page.getByTitle('Export (E)').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('tab', { name: 'FX', exact: true }).click()
+    await dialog.getByRole('button', { name: mode, exact: true }).click()
+    const duration = dialog.locator('#transition-export-duration')
+    await duration.press('Home')
+    for (let i = 0; i < 5; i++) await duration.press('ArrowRight')
+    await expect(dialog.getByText('Duration: 1.0s')).toBeVisible()
+    // Bは冒頭が赤で2秒から青。Overlapの出力4秒ではBを2.25秒再生している。
+    const times = loop ? [0.01, 1.01, 2.01] : [0.01, 4.01]
+    const expected = loop ? 6 : 4.5
+    const mp4 = await download(page, 'Export FX', info, 'fx.mp4')
+    const frames = []
+    for (const time of times) frames.push(await inspectVideo(page, mp4, 'video/mp4', time))
+    expect(frames[0].duration).toBeCloseTo(expected, 1)
+    await released(page)
+    await dialog.getByRole('button', { name: 'GIF', exact: true }).click()
+    const gif = await inspectGif(page, await download(page, 'Export FX', info, 'fx.gif'), times)
+    // 音声付きのBは4.008秒。12 fpsで切り上げた1フレームとGIFの丸めを許容する。
+    expect(Math.abs(gif.duration / 1e6 - expected)).toBeLessThan(0.1)
+    for (const pixels of [frames.map((frame) => frame.left), gif.samples]) {
+      isColor(pixels[0], 'red')
+      isColor(pixels[1], 'blue')
+      if (loop) isColor(pixels[2], 'red')
+    }
+    await released(page)
+  })
+}
+
+test('SequentialはAとBの間に切り替え時間を加える', async ({ page }, info) => {
+  await prepareColors(page)
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('tab', { name: 'FX', exact: true }).click()
+  await dialog.getByRole('button', { name: 'GIF', exact: true }).click()
+  const gif = await inspectGif(page, await download(page, 'Export FX', info, 'sequential.gif'))
+  expect(gif.duration).toBe(3_500_000)
+  isColor(gif.first, 'red')
+  isColor(gif.last, 'blue')
   await released(page)
 })
 

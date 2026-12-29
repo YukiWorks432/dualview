@@ -21,6 +21,13 @@
 | `scale-dci.mp4`                                          | 4096×2160、2 fps、3フレーム。細線と右端の変化を含むカラーバー      | 640×338に縮小した全画素の一致                                           |
 | `playback-colors.webm` / `playback-colors.mov`           | 64×64、10 fps、4秒。2秒より前は赤、以降は青                        | シーク、クリップ境界、再読み込み後の実デコード画素と音声開始時刻        |
 
+切り替え書き出しの検査には4秒間の単色動画を使う（64×64、10 fps、無音）。赤と青を次のコマンドで作成する。
+
+```sh
+ffmpeg -f lavfi -i "color=c=red:s=64x64:r=10:d=4" -c:v libvpx-vp9 -threads 1 -crf 4 -b:v 0 -an transition-red.webm
+ffmpeg -f lavfi -i "color=c=blue:s=64x64:r=10:d=4" -c:v libvpx-vp9 -threads 1 -crf 4 -b:v 0 -an transition-blue.webm
+```
+
 `playback-colors.webm`には48 kHz・440 HzのモノラルOpus音声を含む。
 ProRes HQの`playback-colors.mov`は無音。ほかの小さな素材は、黒、白、1フレームだけの変化を合成したもの。
 
@@ -149,6 +156,8 @@ zoomed/scrolled lane tests. The second command pair generates these longer patte
 `duration-75s-a.webm` and `duration-75s-b.webm` contain 1,800 frames at 128×72 and 24 fps. A is black;
 B adds one white frame at 30 seconds. The third command pair creates this test of a one-frame highlight
 remaining visible at low zoom while many later unchanged intervals share its lane pixels.
+
+`transition-red.webm` and `transition-blue.webm` are silent, solid-color four-second videos at 64×64 and 10 fps. Their generation commands appear above.
 
 `playback-colors.webm` and `playback-colors.mov` are 64×64, 10 fps, four-second clips: red before two
 seconds, blue afterwards. WebM contains 440 Hz mono Opus audio at 48 kHz; the ProRes HQ MOV is silent.
