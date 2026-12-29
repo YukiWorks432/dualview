@@ -539,6 +539,21 @@ describe('transactional project switching', () => {
     expect(persistence.getState()).toMatchObject({ currentProjectId: 'B', saveStatus: 'saved' })
   })
 
+  it('別の項目を削除しても編集中の素材と履歴を維持する', async () => {
+    await openA()
+    editA()
+    storedProject('B')
+    const files = media.getState().files
+    await persistence.getState().deleteProject('B')
+    expect(persistence.getState()).toMatchObject({
+      currentProjectId: 'A',
+      needsProjectSelection: false,
+    })
+    expect(media.getState().files).toBe(files)
+    history.getState().undo()
+    expect(clips()[0].endTime).toBe(10)
+  })
+
   it('keeps same-session Undo and Redo working, then clears them on active deletion', async () => {
     await openA()
     editA()
@@ -548,6 +563,7 @@ describe('transactional project switching', () => {
     expect(clips()[0].endTime).toBe(8)
     playback.getState().play()
     await persistence.getState().deleteProject('A')
+    expect(persistence.getState().needsProjectSelection).toBe(true)
     history.getState().undo()
     history.getState().redo()
     expect(clips()).toEqual([])

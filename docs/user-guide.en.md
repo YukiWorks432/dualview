@@ -203,6 +203,8 @@ for retry. If switches overlap, only the latest request may become active.
 Opening, creating, or deleting the active project resets Undo/Redo, selections, clip/keyframe
 clipboards, and playback. Undo/Redo remains available within the current project editing session.
 Projects can be duplicated or deleted; built-in and custom templates are also supported.
+After deleting the active project, choose where to save your next edits. If you closed the list,
+use `Open Projects` to reopen a saved project or select `New Project` to start a new one.
 
 A `.dualview` version 2 project is JSON containing references to local media. Keep and share those
 source files separately and reconnect them when opening the project. Embedded media from version 1

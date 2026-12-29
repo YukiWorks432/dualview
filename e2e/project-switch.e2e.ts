@@ -9,6 +9,58 @@ async function openSavedProject(page: Page, name: string) {
   await expect(page.getByRole('dialog')).toHaveCount(0)
 }
 
+test('使用中の項目を削除したら保存先を選んで編集を再開する', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await expect.poll(async () => (await projectSnapshot(page)).id).toBeTruthy()
+  const deleted = await page.evaluate(async () => {
+    const { usePersistenceStore: store } = await import('/src/stores/persistenceStore.ts')
+    store.getState().updateProjectMetadata({ name: 'Keep' })
+    return store.getState().createNewProject('Remove')
+  })
+  const markers = () =>
+    page.evaluate(
+      async () =>
+        (await import('/src/stores/timelineStore.ts')).useTimelineStore.getState().markers,
+    )
+  await page.keyboard.press('m')
+  await expect.poll(markers).toHaveLength(1)
+  await page.getByTitle('Open Projects', { exact: true }).click()
+  await page.getByRole('button', { name: 'Select project Remove', exact: true }).click()
+  await page.getByRole('button', { name: 'Delete Remove', exact: true }).click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect.poll(async () => (await projectSnapshot(page)).id).toBeNull()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('heading', { name: 'No project selected' })).toBeVisible()
+  await expect(page.getByText('Saved locally', { exact: true })).toHaveCount(0)
+  await page.keyboard.press('m')
+  expect(await markers()).toEqual([])
+  await page.getByTitle('Open Projects', { exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Select project Keep' })).toBeVisible()
+  await page.getByRole('button', { name: 'New Project' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.evaluate(async () => {
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    usePersistenceStore.getState().updateProjectMetadata({ name: 'Restart' })
+  })
+  await page.locator('header').click()
+  await page.keyboard.press('m')
+  await expect.poll(markers).toMatchObject([{ time: 0, label: 'Marker 1' }])
+  await expect(page.getByText('Saved locally', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect.poll(async () => (await projectSnapshot(page)).id).toBeTruthy()
+  await openSavedProject(page, 'Restart')
+  expect(await markers()).toMatchObject([{ time: 0, label: 'Marker 1' }])
+  expect(
+    await page.evaluate(
+      async (id) => !!(await (await import('/src/lib/indexedDB.ts')).getProject(id!)),
+      deleted,
+    ),
+  ).toBe(false)
+  await openSavedProject(page, 'Keep')
+  expect(await markers()).toEqual([])
+})
+
 async function expectDecodedFixture(page: Page) {
   const video = page.locator('video[data-track="a"]').first()
   await expect(video).toBeVisible()

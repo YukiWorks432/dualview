@@ -9,7 +9,7 @@ import { PreviewCanvas, type PreviewCanvasHandle } from './components/preview/Pr
 import { ProjectSelector } from './components/project'
 import { ScopesPanel } from './components/scopes'
 import { Timeline } from './components/timeline/Timeline'
-import { SurfaceProvider } from './components/ui'
+import { Button, SurfaceProvider } from './components/ui'
 import { KeyboardShortcutsHelp } from './components/ui/KeyboardShortcutsHelp'
 import { getComparisonModeByKeyboardCode } from './config/comparisonModes'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
@@ -49,7 +49,12 @@ export default function App() {
   const shortcutsHelp = useKeyboardShortcutsHelp()
 
   // PERSIST-001: Initialize persistence store
-  const { init: initPersistence, createNewProject, saveCurrentProject } = usePersistenceStore()
+  const {
+    init: initPersistence,
+    createNewProject,
+    saveCurrentProject,
+    needsProjectSelection,
+  } = usePersistenceStore()
 
   // Initialize persistence and create a project if none exists
   useEffect(() => {
@@ -90,6 +95,7 @@ export default function App() {
   const { undo, redo, runWithHistory } = useHistoryStore()
 
   useKeyboardShortcuts('app', (e) => {
+    if (needsProjectSelection) return
     if (handleTimelineDiffShortcut(e)) return
     if (e.altKey) return
 
@@ -279,8 +285,34 @@ export default function App() {
     })
   }
 
-  const handleDragOver = (e: React.DragEvent) => {
+  const preventFileDrop = (e: React.DragEvent) => {
     e.preventDefault()
+  }
+
+  const projectSelector = (
+    <ProjectSelector
+      isOpen={isProjectSelectorOpen}
+      onClose={() => setIsProjectSelectorOpen(false)}
+    />
+  )
+
+  if (needsProjectSelection) {
+    return (
+      <SurfaceProvider value={1}>
+        <main
+          className="surface-wash flex h-screen flex-col items-center justify-center gap-4"
+          onDrop={preventFileDrop}
+          onDragOver={preventFileDrop}
+        >
+          <h1 className="text-lg font-semibold">No project selected</h1>
+          <p className="text-sm text-text-muted">Open or create a project to continue editing.</p>
+          <Button title="Open Projects" onClick={() => setIsProjectSelectorOpen(true)}>
+            Open Projects
+          </Button>
+          {projectSelector}
+        </main>
+      </SurfaceProvider>
+    )
   }
 
   return (
@@ -288,7 +320,7 @@ export default function App() {
       <div
         className="surface-wash h-screen flex flex-col overflow-hidden"
         onDrop={handleDrop}
-        onDragOver={handleDragOver}
+        onDragOver={preventFileDrop}
       >
         <ImportActivity />
         <Header
@@ -359,11 +391,7 @@ export default function App() {
         )}
         <KeyboardShortcutsHelp isOpen={shortcutsHelp.isOpen} onClose={shortcutsHelp.close} />
 
-        {/* PERSIST-003: Project selector modal */}
-        <ProjectSelector
-          isOpen={isProjectSelectorOpen}
-          onClose={() => setIsProjectSelectorOpen(false)}
-        />
+        {projectSelector}
       </div>
     </SurfaceProvider>
   )

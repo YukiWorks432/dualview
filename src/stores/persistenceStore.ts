@@ -54,6 +54,7 @@ export interface ProjectMetadata {
 interface PersistenceStore {
   // State
   currentProjectId: string | null
+  needsProjectSelection: boolean
   projectMetadata: ProjectMetadata | null
   saveStatus: SaveStatus
   lastSavedAt: Date | null
@@ -338,6 +339,7 @@ async function switchProject(
     prepared = null // Ownership of these resources now belongs to the live media store.
     usePersistenceStore.setState({
       currentProjectId: targetId,
+      needsProjectSelection: false,
       projectMetadata: {
         id: record.id,
         name: record.name,
@@ -375,6 +377,7 @@ async function switchProject(
 
 export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
   currentProjectId: null,
+  needsProjectSelection: false,
   projectMetadata: null,
   saveStatus: 'saved',
   lastSavedAt: null,
@@ -577,6 +580,7 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
       if (get().currentProjectId === projectId) {
         set({
           currentProjectId: null,
+          needsProjectSelection: true,
           projectMetadata: null,
           saveStatus: 'saved',
           lastSavedAt: null,
