@@ -318,6 +318,36 @@ test('MP4 and GIF artifacts do not depend on WebM and release resources on repea
   expect(await page.evaluate(() => window.__exportResources.recorders.length)).toBe(0)
 })
 
+test('WebMの境界が動いても比較位置と自動保存した設定を保持する', async ({ page }, info) => {
+  await prepareColors(page)
+  const id = await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    useProjectStore.getState().setSliderPosition(75)
+    useProjectStore.getState().setExportSettings({ sweepStyle: 'horizontal', resolution: '720p' })
+    useProjectStore.subscribe(({ sliderPosition }) => {
+      if (sliderPosition !== 75) document.body.dataset.unexpectedSlider = String(sliderPosition)
+    })
+    return usePersistenceStore.getState().currentProjectId!
+  })
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'WebM', exact: true }).click()
+  const webm = await download(page, 'Export', info, 'sweep.webm')
+  isColor((await inspectVideo(page, webm, 'video/webm', 0.05)).center, 'blue')
+  isColor((await inspectVideo(page, webm, 'video/webm', 0.45)).center, 'red')
+  await expect(page.getByText('Saved locally', { exact: true })).toBeVisible()
+  expect(await page.locator('body').getAttribute('data-unexpected-slider')).toBeNull()
+  await page.reload()
+  await waitForProject(page)
+  const restored = await page.evaluate(async (id) => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    await usePersistenceStore.getState().loadProject(id)
+    return useProjectStore.getState().sliderPosition
+  }, id)
+  expect(restored).toBe(75)
+})
+
 test('cancelled WebM, transitions and stitch can be followed by valid exports', async ({
   page,
 }, info) => {
@@ -398,12 +428,22 @@ test('ProRes retains Image/PDF output and refuses every animated path', async ({
   await nextDifference.click()
   await waitForSurface(page, 'A')
   await waitForSurface(page, 'B')
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    useProjectStore.getState().setSliderPosition(75)
+  })
   await page.getByTitle('Export (E)').click()
   const dialog = page.getByRole('dialog')
   for (const format of ['MP4', 'GIF', 'WebM']) {
     await dialog.getByRole('button', { name: format, exact: true }).click()
     await dialog.getByRole('button', { name: 'Export', exact: true }).click()
     await expect(dialog.getByRole('alert')).toContainText('ProRes')
+    expect(
+      await page.evaluate(
+        async () =>
+          (await import('/src/stores/projectStore.ts')).useProjectStore.getState().sliderPosition,
+      ),
+    ).toBe(75)
   }
   await dialog.getByRole('tab', { name: 'FX', exact: true }).click()
   await dialog.getByRole('button', { name: 'Export FX', exact: true }).click()

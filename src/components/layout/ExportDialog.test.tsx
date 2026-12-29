@@ -291,6 +291,7 @@ async function finished(status: 'done' | 'error' | 'idle') {
     expect(panel().isExporting).toBe(false)
     expect(usePlaybackStore.getState().isExporting).toBe(false)
   })
+  expect(useProjectStore.getState().sliderPosition).toBe(75)
   expect(encoders.every((encoder) => encoder.state === 'closed')).toBe(true)
   expect(frames.every((frame) => frame.closed)).toBe(true)
   expect(harness.disposedMuxers.every((dispose) => dispose.mock.calls.length === 1)).toBe(true)
@@ -335,6 +336,7 @@ beforeEach(() => {
       return new TestCanvas()
     },
   })
+  useProjectStore.getState().setSliderPosition(75)
   useProjectStore.getState().setExportSettings({
     format: 'mp4',
     exportSource: 'comparison',
