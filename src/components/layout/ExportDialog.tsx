@@ -92,7 +92,6 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
     comparisonMode,
     metricsSSIM,
     metricsPSNR,
-    setSliderPosition,
   } = useProjectStore()
   const [exportMode, setExportMode] = useState<ExportMode>('video')
   const [screenshotFormat, setScreenshotFormat] = useState<ScreenshotFormat>('png')
@@ -943,7 +942,6 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
           const sweepPos =
             Math.sin(((loopProgress * exportSettings.sweepsPerLoop) % 1) * Math.PI) * 100
           drawSweepFrame(sweepPos, exportSettings.sweepStyle)
-          if (exportSettings.sweepStyle === 'horizontal') setSliderPosition(sweepPos)
           const progress = Math.round((elapsed / totalDurationMs) * 100)
           setProgress(progress)
           setExportProgress({ status: 'encoding', progress, message: `Recording... ${progress}%` })
@@ -980,7 +978,6 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
       activeExportRef.current = null
       setIsExporting(false)
       setExporting(false)
-      setSliderPosition(50)
       releaseExportLock()
     }
   }

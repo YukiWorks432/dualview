@@ -46,6 +46,7 @@ export async function inspectEncodedVideo(bytes: number[], mime: string, time: n
         height: canvas.height,
         duration: await input.computeDuration(),
         left: pixel(0.2),
+        center: pixel(0.5),
         right: pixel(0.9),
         frameTimestamp: sample.timestamp,
         frameDuration: sample.duration,

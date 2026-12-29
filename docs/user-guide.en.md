@@ -226,6 +226,8 @@ Animated video/GIF, transition, and stitch exports require browser-native video 
 rejected on these paths rather than exporting stale or incorrect frames. MP4 requires `VideoEncoder`;
 MP4 and GIF do not require WebM support. GIF uses the bundled local encoding Worker.
 
+Sweeps affect only the exported video or GIF. The comparison slider stays where you set it, even if you cancel the export.
+
 Use `Cancel` to stop an animated export. Cancellation and failure release resources before another
 export starts. Borrowed preview videos return to their paused position. See the
 [transition and sweep reference](analysis-reference.md#transitions) for effect families.
