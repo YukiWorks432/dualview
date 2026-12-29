@@ -199,6 +199,21 @@ describe('transactional project switching', () => {
     const defaults = project.getInitialState()
     const withSettings = (settings: object) =>
       file({ ...record, projectSettings: JSON.stringify(settings) })
+    const withTimeline = (changes: object) =>
+      file({
+        ...record,
+        timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks, ...changes }),
+      })
+    const reference = {
+      id: 'source',
+      name: 'ref.png',
+      type: 'image',
+      width: 32,
+      height: 16,
+      reference: { name: 'ref.png', size: 2048, lastModified: 1, type: 'image/png' },
+    }
+    const withReference = (changes: object) =>
+      file({ ...record, mediaManifest: [{ ...reference, ...changes }] }, 2)
     const grid = { ...defaults.gridTileSettings, animated: false }
     const { importProject } = persistence.getState()
     for (const [bad, reason] of [
@@ -207,11 +222,43 @@ describe('transactional project switching', () => {
       [file({ ...record, description: 0 }), /description/],
       [file({ ...record, tags: [1] }), /tags/],
       [file({ ...record, mediaManifest: {} }), /manifest/],
+      [withReference({ width: {} }), /manifest/],
+      [withReference({ height: {} }), /manifest/],
+      [withReference({ duration: '1' }), /manifest/],
+      [withReference({ waveformPeaks: [0, {}] }), /manifest/],
       [
         new File([JSON.stringify({ version: 2, project: record, mediaFiles: {} })], 'bad.dualview'),
         /embedded/,
       ],
       [file({ ...record, projectSettings: 'null' }), /settings/],
+      [withSettings({ comparisonMode: 'blend', blendMode: {} }), /blend/],
+      [
+        withSettings({
+          aspectRatioSettings: {
+            preset: '16:9',
+            resolutionPreset: 'custom',
+            customResolutionWidth: {},
+            customResolutionHeight: 16,
+          },
+        }),
+        /resolution/,
+      ],
+      [
+        withSettings({
+          exportSettings: { format: 'webm', sweepStyle: 'spotlight', spotlightSpeed: {} },
+        }),
+        /export/,
+      ],
+      [
+        withSettings({ radialLoupeSettings: { ...defaults.radialLoupeSettings, radius: -1 } }),
+        /loupe/,
+      ],
+      [
+        withSettings({
+          radialLoupeSettings: { ...defaults.radialLoupeSettings, magnification: 0 },
+        }),
+        /loupe/,
+      ],
       [withSettings({ comparisonMode: 'quad', quadViewSettings: {} }), /quad/],
       [
         withSettings({ comparisonMode: 'morphological', morphologicalSettings: {} }),
@@ -252,6 +299,10 @@ describe('transactional project switching', () => {
         /source/,
       ],
       [withSettings({ aspectRatioSettings: {} }), /aspect ratio/],
+      [withTimeline({ zoom: {} }), /zoom/],
+      [withTimeline({ zoom: 0 }), /zoom/],
+      [withTimeline({ zoom: -1 }), /zoom/],
+      [withTimeline({ loopRegion: { inPoint: {}, outPoint: 5 } }), /playback/],
       [
         file({
           ...record,
@@ -273,19 +324,34 @@ describe('transactional project switching', () => {
     const legacy = await importProject(file(record))
     expect(await persistence.getState().loadProject(legacy)).toBe(true)
     expect(keyframes.getState().clipKeyframes.size).toBe(0)
+    expect(timeline.getState().zoom).toBe(1)
+    expect(project.getState().blendMode).toBe('difference')
     expect(project.getState().gridTileSettings.animationSpeed).toBe(1)
     expect(project.getState().radialLoupeSettings.radius).toBe(150)
     const settings = {
       quadViewSettings: defaults.quadViewSettings,
-      radialLoupeSettings: { ...defaults.radialLoupeSettings, magnification: 6 },
+      blendMode: 'multiply',
+      radialLoupeSettings: { ...defaults.radialLoupeSettings, radius: 50, magnification: 6 },
       webglComparisonSettings: { ...defaults.webglComparisonSettings, amplification: 3 },
       gridTileSettings: { ...grid, tileSize: 8, animationSpeed: 1.5 },
       morphologicalSettings: { ...defaults.morphologicalSettings, operations: ['erosion'] },
     }
     const current = await importProject(
-      file({ ...record, projectSettings: JSON.stringify(settings) }, 2),
+      file(
+        {
+          ...record,
+          projectSettings: JSON.stringify(settings),
+          timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks, zoom: 2 }),
+          mediaManifest: [reference],
+        },
+        2,
+      ),
     )
     expect(await persistence.getState().loadProject(current)).toBe(true)
+    expect(timeline.getState().zoom).toBe(2)
+    expect(project.getState().blendMode).toBe('multiply')
+    expect(project.getState().radialLoupeSettings.radius).toBe(50)
+    expect(media.getState().files[0]).toMatchObject({ width: 32, height: 16, needsRelink: true })
     expect(project.getState().gridTileSettings.tileSize).toBe(8)
     expect(project.getState().gridTileSettings.animationSpeed).toBe(1.5)
     expect(project.getState().radialLoupeSettings.magnification).toBe(6)

@@ -5,6 +5,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function inRange(value: unknown, min: number, max: number) {
+  return typeof value === 'number' && value >= min && value <= max
+}
+
 export function hasProjectDetails(value: unknown): value is Record<string, unknown> & {
   name: string
   description: string
@@ -26,7 +30,13 @@ function isMediaEntry(value: unknown): value is MediaManifestEntry {
     !isObject(value) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
-    typeof value.type !== 'string'
+    typeof value.type !== 'string' ||
+    (value.width !== undefined && !Number.isFinite(value.width)) ||
+    (value.height !== undefined && !Number.isFinite(value.height)) ||
+    (value.duration !== undefined && !Number.isFinite(value.duration)) ||
+    (value.waveformPeaks !== undefined &&
+      (!Array.isArray(value.waveformPeaks) || !value.waveformPeaks.every(Number.isFinite))) ||
+    (value.promptText !== undefined && typeof value.promptText !== 'string')
   )
     return false
   const ref = value.reference
@@ -56,21 +66,84 @@ function isTrack(value: unknown) {
     isObject(value) &&
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
+    (value.type == null || typeof value.type === 'string') &&
+    (value.color == null || typeof value.color === 'string') &&
     Array.isArray(value.clips) &&
     value.clips.every(
       (clip: unknown) =>
         isObject(clip) &&
         typeof clip.id === 'string' &&
         typeof clip.mediaId === 'string' &&
+        (clip.trackId == null || typeof clip.trackId === 'string') &&
         (clip.label == null || typeof clip.label === 'string') &&
+        (clip.inPoint == null || Number.isFinite(clip.inPoint)) &&
+        (clip.outPoint == null || Number.isFinite(clip.outPoint)) &&
+        (clip.speed == null || Number.isFinite(clip.speed)) &&
         Number.isFinite(clip.startTime) &&
         Number.isFinite(clip.endTime),
     )
   )
 }
 
+function validateTimeline(timeline: Record<string, unknown>) {
+  // 目盛りの反復回数はズームから決まる。編集画面で設定できる範囲に限る。
+  if (timeline.zoom !== undefined && !inRange(timeline.zoom, 0.000001, 1000))
+    throw new Error('Invalid timeline zoom')
+  const loop = timeline.loopRegion
+  if (
+    (timeline.currentTime != null && !Number.isFinite(timeline.currentTime)) ||
+    (timeline.playbackSpeed != null && !Number.isFinite(timeline.playbackSpeed)) ||
+    (timeline.snapThreshold != null && !Number.isFinite(timeline.snapThreshold)) ||
+    (loop != null &&
+      (!isObject(loop) || !Number.isFinite(loop.inPoint) || !Number.isFinite(loop.outPoint)))
+  )
+    throw new Error('Invalid timeline playback settings')
+  if (
+    !Array.isArray(timeline.tracks) ||
+    !timeline.tracks.every(isTrack) ||
+    (timeline.markers != null &&
+      (!Array.isArray(timeline.markers) ||
+        !timeline.markers.every(
+          (marker: unknown) =>
+            isObject(marker) &&
+            (marker.id == null || typeof marker.id === 'string') &&
+            (marker.color == null || typeof marker.color === 'string') &&
+            Number.isFinite(marker.time) &&
+            typeof marker.label === 'string',
+        )))
+  )
+    throw new Error('Invalid timeline tracks, clips or markers')
+}
+
 // 設定全体を持たない旧版では復元時の既定値を使う。指定された場合は描画に必要な値を確認する。
 function validateComparisonSettings(settings: Record<string, unknown>) {
+  if (
+    settings.blendMode != null &&
+    (typeof settings.blendMode !== 'string' ||
+      !['difference', 'overlay', 'multiply', 'screen'].includes(settings.blendMode))
+  )
+    throw new Error('Invalid blend mode')
+  if (settings.splitLayout != null && typeof settings.splitLayout !== 'string')
+    throw new Error('Invalid split layout')
+  if (settings.sliderOrientation != null && typeof settings.sliderOrientation !== 'string')
+    throw new Error('Invalid slider orientation')
+  if (settings.sliderPosition != null && !Number.isFinite(settings.sliderPosition))
+    throw new Error('Invalid slider position')
+  const aspect = settings.aspectRatioSettings
+  if (
+    aspect != null &&
+    (!isObject(aspect) ||
+      typeof aspect.preset !== 'string' ||
+      !Object.hasOwn(ASPECT_RATIO_PRESETS, aspect.preset) ||
+      (aspect.resolutionPreset != null && typeof aspect.resolutionPreset !== 'string') ||
+      [
+        aspect.customWidth,
+        aspect.customHeight,
+        aspect.customResolutionWidth,
+        aspect.customResolutionHeight,
+      ].some((size) => size != null && !Number.isFinite(size)))
+  )
+    throw new Error('Invalid aspect ratio preset or resolution')
   const quad = settings.quadViewSettings
   if (
     quad != null &&
@@ -97,11 +170,9 @@ function validateComparisonSettings(settings: Record<string, unknown>) {
   if (
     grid != null &&
     (!isObject(grid) ||
-      typeof grid.tileSize !== 'number' ||
       !Number.isInteger(grid.tileSize) ||
-      grid.tileSize < 8 ||
-      grid.tileSize > 256 ||
-      !Number.isFinite(grid.animationSpeed))
+      !inRange(grid.tileSize, 8, 256) ||
+      !inRange(grid.animationSpeed, 0.1, 5))
   ) {
     throw new Error('Invalid grid tile size or speed')
   }
@@ -109,8 +180,8 @@ function validateComparisonSettings(settings: Record<string, unknown>) {
   if (
     loupe != null &&
     (!isObject(loupe) ||
-      (loupe.radius !== undefined && !Number.isFinite(loupe.radius)) ||
-      (loupe.magnification !== undefined && !Number.isFinite(loupe.magnification)))
+      (loupe.radius !== undefined && !inRange(loupe.radius, 50, 300)) ||
+      (loupe.magnification !== undefined && !inRange(loupe.magnification, 2, 16)))
   )
     throw new Error('Invalid radial loupe settings')
   const pixels = settings.pixelGridSettings
@@ -136,6 +207,17 @@ function validateComparisonSettings(settings: Record<string, unknown>) {
       (webgl.amplification !== undefined && !Number.isFinite(webgl.amplification)))
   )
     throw new Error('Invalid WebGL comparison settings')
+  const output = settings.exportSettings
+  if (
+    output != null &&
+    (!isObject(output) ||
+      typeof output.format !== 'string' ||
+      ((output.spotlightSpeed !== undefined ||
+        output.sweepStyle === 'spotlight' ||
+        output.sweepStyle === 'spotlight-circle') &&
+        !Number.isFinite(output.spotlightSpeed)))
+  )
+    throw new Error('Invalid export settings')
 }
 
 export function parseProjectFile(text: string) {
@@ -163,32 +245,8 @@ export function parseProjectFile(text: string) {
 
   if (typeof timelineState !== 'string' || typeof projectSettings !== 'string')
     throw new Error('Missing timeline or project settings')
-  const timeline = parseObject(timelineState, 'timeline')
-  if (
-    !Array.isArray(timeline.tracks) ||
-    !timeline.tracks.every(isTrack) ||
-    (timeline.markers != null &&
-      (!Array.isArray(timeline.markers) ||
-        !timeline.markers.every(
-          (marker: unknown) =>
-            isObject(marker) && Number.isFinite(marker.time) && typeof marker.label === 'string',
-        )))
-  ) {
-    throw new Error('Invalid timeline tracks, clips or markers')
-  }
-  const settings = parseObject(projectSettings, 'project settings')
-  validateComparisonSettings(settings)
-  const aspect = settings.aspectRatioSettings
-  if (
-    aspect != null &&
-    (!isObject(aspect) ||
-      typeof aspect.preset !== 'string' ||
-      !Object.hasOwn(ASPECT_RATIO_PRESETS, aspect.preset))
-  ) {
-    throw new Error('Invalid aspect ratio preset')
-  }
-  if (settings.sliderPosition != null && !Number.isFinite(settings.sliderPosition))
-    throw new Error('Invalid slider position')
+  validateTimeline(parseObject(timelineState, 'timeline'))
+  validateComparisonSettings(parseObject(projectSettings, 'project settings'))
   return {
     project: {
       ...project,
