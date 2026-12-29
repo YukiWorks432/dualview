@@ -62,10 +62,58 @@ function isTrack(value: unknown) {
         isObject(clip) &&
         typeof clip.id === 'string' &&
         typeof clip.mediaId === 'string' &&
+        (clip.label == null || typeof clip.label === 'string') &&
         Number.isFinite(clip.startTime) &&
         Number.isFinite(clip.endTime),
     )
   )
+}
+
+// 設定全体を持たない旧版では復元時の既定値を使う。指定された場合は描画に必要な値を確認する。
+function validateComparisonSettings(settings: Record<string, unknown>) {
+  const quad = settings.quadViewSettings
+  if (
+    quad != null &&
+    (!isObject(quad) ||
+      !Array.isArray(quad.sources) ||
+      quad.sources.length !== 4 ||
+      !quad.sources.every((source) => source === null || typeof source === 'string'))
+  ) {
+    throw new Error('Invalid quad view sources')
+  }
+  const morph = settings.morphologicalSettings
+  if (
+    morph != null &&
+    (!isObject(morph) ||
+      !Array.isArray(morph.operations) ||
+      !morph.operations.every((op) =>
+        ['erosion', 'dilation', 'opening', 'closing', 'gradient'].includes(op),
+      ) ||
+      (morph.elementSize !== 3 && morph.elementSize !== 5 && morph.elementSize !== 7))
+  ) {
+    throw new Error('Invalid morphological operations or kernel size')
+  }
+  const grid = settings.gridTileSettings
+  if (
+    grid != null &&
+    (!isObject(grid) ||
+      typeof grid.tileSize !== 'number' ||
+      !Number.isInteger(grid.tileSize) ||
+      grid.tileSize < 8 ||
+      grid.tileSize > 256 ||
+      (grid.animated && !Number.isFinite(grid.animationSpeed)))
+  ) {
+    throw new Error('Invalid grid tile size or speed')
+  }
+  const scopes = settings.scopesSettings
+  if (scopes != null && (!isObject(scopes) || !Number.isFinite(scopes.scopeIntensity)))
+    throw new Error('Invalid scope intensity')
+  const webgl = settings.webglComparisonSettings
+  if (
+    webgl != null &&
+    (!isObject(webgl) || (webgl.webglZoom != null && !Number.isFinite(webgl.webglZoom)))
+  )
+    throw new Error('Invalid WebGL comparison settings')
 }
 
 export function parseProjectFile(text: string) {
@@ -107,6 +155,7 @@ export function parseProjectFile(text: string) {
     throw new Error('Invalid timeline tracks, clips or markers')
   }
   const settings = parseObject(projectSettings, 'project settings')
+  validateComparisonSettings(settings)
   const aspect = settings.aspectRatioSettings
   if (
     aspect != null &&

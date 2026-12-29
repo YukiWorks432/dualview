@@ -187,7 +187,7 @@ describe('transactional project switching', () => {
   it('不完全なファイルを保存せず、現在の編集と履歴を維持して再試行できる', async () => {
     await openA()
     editA()
-    const project = {
+    const record = {
       ...db.records.get('A')!,
       timelineState: JSON.stringify({ tracks: timeline.getInitialState().tracks }),
       mediaManifest: [],
@@ -199,26 +199,45 @@ describe('transactional project switching', () => {
     const { importProject } = persistence.getState()
     for (const [bad, reason] of [
       [new File(['{'], 'invalid.dualview'), /JSON/],
-      [file({ ...project, name: null }), /name/],
-      [file({ ...project, description: 0 }), /description/],
-      [file({ ...project, tags: [1] }), /tags/],
-      [file({ ...project, mediaManifest: {} }), /manifest/],
+      [file({ ...record, name: null }), /name/],
+      [file({ ...record, description: 0 }), /description/],
+      [file({ ...record, tags: [1] }), /tags/],
+      [file({ ...record, mediaManifest: {} }), /manifest/],
       [
-        new File([JSON.stringify({ version: 2, project, mediaFiles: {} })], 'bad.dualview'),
+        new File([JSON.stringify({ version: 2, project: record, mediaFiles: {} })], 'bad.dualview'),
         /embedded/,
       ],
-      [file({ ...project, projectSettings: 'null' }), /settings/],
-      [file({ ...project, projectSettings: '{"aspectRatioSettings":{}}' }), /aspect ratio/],
+      [file({ ...record, projectSettings: 'null' }), /settings/],
+      [
+        file({ ...record, projectSettings: '{"comparisonMode":"quad","quadViewSettings":{}}' }),
+        /quad/,
+      ],
       [
         file({
-          ...project,
+          ...record,
+          projectSettings: '{"comparisonMode":"morphological","morphologicalSettings":{}}',
+        }),
+        /morphological/,
+      ],
+      [
+        file({
+          ...record,
+          projectSettings: '{"comparisonMode":"grid-tile","gridTileSettings":{"tileSize":0}}',
+        }),
+        /tile/,
+      ],
+      [file({ ...record, projectSettings: '{"gridTileSettings":{"tileSize":257}}' }), /tile/],
+      [file({ ...record, projectSettings: '{"aspectRatioSettings":{}}' }), /aspect ratio/],
+      [
+        file({
+          ...record,
           timelineState: JSON.stringify({
             tracks: [{ ...timeline.getInitialState().tracks[0], name: {} }],
           }),
         }),
         /timeline/,
       ],
-      [file({ ...project, timelineState: '{"tracks":[{}]}' }), /timeline/],
+      [file({ ...record, timelineState: '{"tracks":[{}]}' }), /timeline/],
     ] as const) {
       await expect(importProject(bad)).rejects.toThrow(reason)
     }
@@ -227,11 +246,21 @@ describe('transactional project switching', () => {
     expect(persistence.getState().currentProjectId).toBe('A')
     expect(clips()[0].endTime).toBe(8)
     expect(history.getState().canUndo()).toBe(true)
-    for (const version of [1, 2]) {
-      const id = await importProject(file(project, version))
-      expect(await persistence.getState().loadProject(id)).toBe(true)
-      expect(keyframes.getState().clipKeyframes.size).toBe(0)
+    const legacy = await importProject(file(record))
+    expect(await persistence.getState().loadProject(legacy)).toBe(true)
+    expect(keyframes.getState().clipKeyframes.size).toBe(0)
+    const defaults = project.getInitialState()
+    const settings = {
+      quadViewSettings: defaults.quadViewSettings,
+      gridTileSettings: { ...defaults.gridTileSettings, tileSize: 8 },
+      morphologicalSettings: { ...defaults.morphologicalSettings, operations: ['erosion'] },
     }
+    const current = await importProject(
+      file({ ...record, projectSettings: JSON.stringify(settings) }, 2),
+    )
+    expect(await persistence.getState().loadProject(current)).toBe(true)
+    expect(project.getState().gridTileSettings.tileSize).toBe(8)
+    expect(project.getState().morphologicalSettings.operations).toEqual(['erosion'])
   })
 
   it('restores saved time and speed without carrying reverse playback into the loaded session', async () => {
