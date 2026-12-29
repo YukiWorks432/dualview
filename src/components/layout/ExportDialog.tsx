@@ -1257,11 +1257,14 @@ export function ExportDialog({ isOpen, onClose, canvasRef, captureFrame }: Expor
         let timeA = 0
         let timeB = 0
         switch (transitionExportMode) {
-          case 'sequential':
-            progress = (time - durationA) / transitionDuration
+          case 'sequential': {
+            // (4.6 - 4) / 0.6 は 1 未満になるため、終了時刻で B 単独の描画を確定する。
+            const end = durationA + transitionDuration
+            progress = time >= end ? 1 : (time - durationA) / transitionDuration
             timeA = time < durationA ? time : Math.max(0, durationA - 0.001)
-            timeB = Math.max(0, time - durationA - transitionDuration)
+            timeB = Math.max(0, time - end)
             break
+          }
           case 'overlap': {
             const start = (totalDuration - transitionDuration) / 2
             progress = (time - start) / transitionDuration

@@ -465,28 +465,46 @@ test('ProRes retains Image/PDF output and refuses every animated path', async ({
   await released(page)
 })
 
+async function openVideoTransitions(page: Page, sourceB: string) {
+  await observeResources(page)
+  await page.setViewportSize({ width: 1440, height: 1100 })
+  await page.goto('/')
+  await waitForProject(page)
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await upload(page, 'A', path.join(process.cwd(), 'e2e/fixtures/transition-red.webm'))
+  await upload(page, 'B', path.join(process.cwd(), 'e2e/fixtures', sourceB))
+  await page.getByTitle('Export (E)').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('tab', { name: 'FX', exact: true }).click()
+  return dialog
+}
+
+test('Sequentialの切り替え終了フレームからBだけを描く', async ({ page }, info) => {
+  test.slow()
+  const dialog = await openVideoTransitions(page, 'transition-blue.webm')
+  await dialog.getByRole('button', { name: 'Wipe', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Right', exact: true }).click()
+  const duration = dialog.locator('#transition-export-duration')
+  await duration.press('Home')
+  await duration.press('ArrowRight')
+  await expect(dialog.getByText('Duration: 0.6s')).toBeVisible()
+  const mp4 = await download(page, 'Export FX', info, 'wipe.mp4')
+  // 4秒のAから0.6秒で切り替わる。30 fps の138番目（0始まり）のフレームを復号する。
+  const boundary = await inspectVideo(page, mp4, 'video/mp4', 4.61)
+  expect(boundary.frameTimestamp).toBeCloseTo(4.6, 3)
+  isColor(boundary.left, 'blue')
+  isColor(boundary.right, 'blue')
+  await released(page)
+})
+
 for (const mode of ['Loop A↔B', 'Overlap']) {
   test(`MP4とGIFで ${mode} の切り替え時刻と素材位置を保つ`, async ({ page }, info) => {
     test.slow()
-    await observeResources(page)
-    await page.setViewportSize({ width: 1440, height: 1100 })
-    await page.goto('/')
-    await waitForProject(page)
-    await page.getByRole('button', { name: 'Hide filmstrip' }).click()
     const loop = mode === 'Loop A↔B'
-    await upload(page, 'A', path.join(process.cwd(), 'e2e/fixtures/transition-red.webm'))
-    await upload(
+    const dialog = await openVideoTransitions(
       page,
-      'B',
-      path.join(
-        process.cwd(),
-        'e2e/fixtures',
-        loop ? 'transition-blue.webm' : 'playback-colors.webm',
-      ),
+      loop ? 'transition-blue.webm' : 'playback-colors.webm',
     )
-    await page.getByTitle('Export (E)').click()
-    const dialog = page.getByRole('dialog')
-    await dialog.getByRole('tab', { name: 'FX', exact: true }).click()
     await dialog.getByRole('button', { name: mode, exact: true }).click()
     const duration = dialog.locator('#transition-export-duration')
     await duration.press('Home')
