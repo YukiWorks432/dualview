@@ -41,6 +41,8 @@ pnpm check
 | `pnpm build`        | TypeScript検査とViteビルド              |
 | `pnpm preview`      | ビルド済みの`dist/`をローカルで確認する |
 
+`pnpm typecheck`はアプリとVite設定に加え、`tsconfig.e2e.json`で通常のPlaywright設定、`e2e/`直下のテストと補助コードを検査する。音声診断には専用の型設定を使う。
+
 ブラウザーテストは`check`とは別に実行する。初回はPlaywright用のChromiumを用意する。
 
 ```bash
@@ -151,6 +153,8 @@ All commands on this page run from the repository root. Open the URL printed by 
 The individual commands are `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test:run`, and
 `pnpm build`. Use `pnpm format` to apply formatting, inspect the resulting diff, and use `pnpm test`
 for Vitest watch mode. `pnpm preview` serves the built `dist/` locally.
+
+`pnpm typecheck` also checks the Playwright configuration, tests and helpers directly under `e2e/` via `tsconfig.e2e.json`. Audio diagnostics keep their own configuration.
 
 Browser tests are separate: install Chromium with `pnpm exec playwright install --with-deps chromium`,
 then run `pnpm test:e2e`. CI uses frozen dependency installation and separate quality/browser jobs.

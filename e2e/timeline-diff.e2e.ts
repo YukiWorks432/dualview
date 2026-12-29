@@ -503,7 +503,7 @@ test('shows peak thumbnails before analysis completes, seeks and clears them on 
         requests.add(JSON.stringify([message.input.colorThreshold, message.sampleTimes]))
       }
       if (message.type === 'analyze') requests.add('full analysis')
-      postMessage.call(this, message, options ?? [])
+      postMessage.call(this, message, Array.isArray(options) ? { transfer: options } : options)
     }
   })
   const pixelThreshold = page.getByRole('slider', { name: 'Pixel difference threshold' })
@@ -951,7 +951,7 @@ test('measures both resolutions on long high-resolution video and preserves lane
       if (message.type === 'analyze' && message.jobId?.startsWith('timeline-diff-')) {
         Reflect.get(window, '__appliedResolutions').push(message.input.resolution)
       }
-      post.call(this, message, options ?? [])
+      post.call(this, message, Array.isArray(options) ? { transfer: options } : options)
     }
   })
   await apply.click()
@@ -1119,6 +1119,7 @@ test('resumes an unchanged prefix, keeps a highlight spanning the cut and invali
       const { useTimelineDiffStore: store } = await import('/src/stores/timelineDiffStore.ts')
       const state = store.getState()
       const { frames, segments, sourceFingerprint } = state
+      if (!sourceFingerprint) throw new Error('解析済みの素材を特定できません')
       state.beginAnalysis('interrupted', sourceFingerprint)
       state.receiveFrames(
         'interrupted',
@@ -1224,7 +1225,7 @@ test('編集と解像度を戻すと解析を実行せず結果を復元する',
       if (message.type === 'analyze' && message.jobId?.startsWith('timeline-diff-')) {
         Reflect.set(window, '__analysisJobs', Reflect.get(window, '__analysisJobs') + 1)
       }
-      post.call(this, message, options ?? [])
+      post.call(this, message, Array.isArray(options) ? { transfer: options } : options)
     }
     document.querySelector<HTMLElement>('header')?.click()
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()

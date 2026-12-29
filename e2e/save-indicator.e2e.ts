@@ -18,16 +18,17 @@ test('保存時刻は経過と再表示に追従し、新しい保存で更新�
     .toBe(true)
   await page.clock.install({ time: new Date('2026-01-01T12:00:00Z') })
   await page.evaluate(async () => {
-    const setInterval = window.setInterval.bind(window)
-    const clearInterval = window.clearInterval.bind(window)
+    const timers: Window = window
+    const setInterval = timers.setInterval.bind(timers)
+    const clearInterval = timers.clearInterval.bind(timers)
     window.__indicatorIntervals = new Set()
-    window.setInterval = (handler, timeout, ...args) => {
+    timers.setInterval = (handler, timeout, ...args) => {
       const id = setInterval(handler, timeout, ...args)
       window.__indicatorIntervals.add(id)
       return id
     }
-    window.clearInterval = (id) => {
-      window.__indicatorIntervals.delete(id)
+    timers.clearInterval = (id) => {
+      if (id !== undefined) window.__indicatorIntervals.delete(id)
       clearInterval(id)
     }
     const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')

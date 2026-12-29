@@ -178,6 +178,7 @@ test('paused markers, rapid seeks, clip crossings and project reload present the
     .poll(() =>
       video.evaluate(async (element: HTMLVideoElement) => {
         const { isPausedVisualFrameReady } = await import('/src/lib/media/frameSource.ts')
+        const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
         const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
         const clip = useTimelineStore
           .getState()
@@ -186,7 +187,12 @@ test('paused markers, rapid seeks, clip crossings and project reload present the
         return {
           time: element.currentTime,
           clip: element.dataset.frameSourceClipId,
-          current: isPausedVisualFrameReady(element, clip, 2.5),
+          current: isPausedVisualFrameReady(
+            element,
+            clip,
+            2.5,
+            usePlaybackStore.getState().onFrameGrid,
+          ),
         }
       }),
     )
