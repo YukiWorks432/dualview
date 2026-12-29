@@ -196,7 +196,9 @@ The indicator remains unsaved while newer changes are pending, shows the latest 
 reports write failures. Playback position is included in the next save for restoration. Playback ticks,
 analysis progress, pointer information, and selection changes alone do not schedule writes.
 
-If `Import` reports an invalid file or missing fields, export a fresh copy and retry. Projects with unreadable list metadata are counted and hidden. Their stored data is left intact.
+If `Import` reports an invalid file or missing fields, export a fresh copy and retry. Import stops if a clip has no matching media entry or an embedded file is missing. You can relink referenced files after import. Older projects use the default values for omitted export settings.
+
+Projects with unreadable list metadata are counted and hidden. Their stored data is left intact.
 
 Creating or opening another project first saves outgoing edits. The current project remains available
 until the destination is read and decoded. Failures retain current edits/media and appear in Projects

@@ -222,6 +222,9 @@ describe('transactional project switching', () => {
       [file({ ...record, description: 0 }), /description/],
       [file({ ...record, tags: [1] }), /tags/],
       [file({ ...record, mediaManifest: {} }), /manifest/],
+      [file(db.records.get('A')), /missing embedded/i],
+      [file({ ...db.records.get('A'), mediaManifest: [] }), /timeline/],
+      [file({ ...record, mediaManifest: [reference, reference] }, 2), /duplicate media/i],
       [withReference({ width: {} }), /manifest/],
       [withReference({ height: {} }), /manifest/],
       [withReference({ duration: '1' }), /manifest/],
@@ -232,6 +235,23 @@ describe('transactional project switching', () => {
       ],
       [file({ ...record, projectSettings: 'null' }), /settings/],
       [withSettings({ comparisonMode: 'blend', blendMode: {} }), /blend/],
+      [
+        withSettings({ exportSettings: { ...defaults.exportSettings, sliderPosition: {} } }),
+        /export/,
+      ],
+      [withSettings({ exportSettings: { ...defaults.exportSettings, videoLoops: {} } }), /export/],
+      [
+        withSettings({ exportSettings: { ...defaults.exportSettings, sweepsPerLoop: {} } }),
+        /export/,
+      ],
+      [
+        withSettings({ quadViewSettings: { ...defaults.quadViewSettings, expandedQuadrant: 4 } }),
+        /quad/,
+      ],
+      [
+        withSettings({ quadViewSettings: { ...defaults.quadViewSettings, expandedQuadrant: 1.5 } }),
+        /quad/,
+      ],
       [
         withSettings({
           aspectRatioSettings: {
@@ -321,15 +341,31 @@ describe('transactional project switching', () => {
     expect(persistence.getState().currentProjectId).toBe('A')
     expect(clips()[0].endTime).toBe(8)
     expect(history.getState().canUndo()).toBe(true)
-    const legacy = await importProject(file(record))
+    const legacy = await importProject(
+      withSettings({
+        exportSettings: { format: 'webm', sweepStyle: 'horizontal', videoLoops: 2 },
+        quadViewSettings: { sources: [null, null, null, null] },
+        webglComparisonSettings: { amplification: 2 },
+      }),
+    )
     expect(await persistence.getState().loadProject(legacy)).toBe(true)
     expect(keyframes.getState().clipKeyframes.size).toBe(0)
     expect(timeline.getState().zoom).toBe(1)
     expect(project.getState().blendMode).toBe('difference')
     expect(project.getState().gridTileSettings.animationSpeed).toBe(1)
     expect(project.getState().radialLoupeSettings.radius).toBe(150)
+    expect(project.getState().quadViewSettings.expandedQuadrant).toBeNull()
+    expect(project.getState().webglComparisonSettings.mode).toBe('diff-perceptual')
+    expect(project.getState().webglComparisonSettings.amplification).toBe(2)
+    project.getState().setExportSettings({ sweepStyle: 'spotlight' })
+    expect(project.getState().exportSettings).toMatchObject({
+      spotlightSpeed: 1,
+      sliderPosition: 50,
+      videoLoops: 2,
+      sweepsPerLoop: 1,
+    })
     const settings = {
-      quadViewSettings: defaults.quadViewSettings,
+      quadViewSettings: { ...defaults.quadViewSettings, expandedQuadrant: 3 },
       blendMode: 'multiply',
       radialLoupeSettings: { ...defaults.radialLoupeSettings, radius: 50, magnification: 6 },
       webglComparisonSettings: { ...defaults.webglComparisonSettings, amplification: 3 },
@@ -350,6 +386,7 @@ describe('transactional project switching', () => {
     expect(await persistence.getState().loadProject(current)).toBe(true)
     expect(timeline.getState().zoom).toBe(2)
     expect(project.getState().blendMode).toBe('multiply')
+    expect(project.getState().quadViewSettings.expandedQuadrant).toBe(3)
     expect(project.getState().radialLoupeSettings.radius).toBe(50)
     expect(media.getState().files[0]).toMatchObject({ width: 32, height: 16, needsRelink: true })
     expect(project.getState().gridTileSettings.tileSize).toBe(8)

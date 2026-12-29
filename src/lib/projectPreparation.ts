@@ -128,16 +128,22 @@ export async function prepareProject(
         sliderPosition: settings.sliderPosition ?? 50,
         sliderOrientation: settings.sliderOrientation || 'vertical',
         hideSlider: settings.hideSlider ?? false,
-        aspectRatioSettings: settings.aspectRatioSettings || { preset: '16:9' },
-        webglComparisonSettings:
-          settings.webglComparisonSettings ?? defaults.webglComparisonSettings,
-        scopesSettings: settings.scopesSettings ?? defaults.scopesSettings,
-        quadViewSettings: settings.quadViewSettings ?? defaults.quadViewSettings,
-        radialLoupeSettings: settings.radialLoupeSettings ?? defaults.radialLoupeSettings,
-        gridTileSettings: settings.gridTileSettings ?? defaults.gridTileSettings,
-        pixelGridSettings: settings.pixelGridSettings ?? defaults.pixelGridSettings,
-        morphologicalSettings: settings.morphologicalSettings ?? defaults.morphologicalSettings,
-        exportSettings: settings.exportSettings ?? defaults.exportSettings,
+        // 古いプロジェクトでは設定の一部だけが存在する。保存時になかった値は現在の既定値を使う。
+        aspectRatioSettings: { ...defaults.aspectRatioSettings, ...settings.aspectRatioSettings },
+        webglComparisonSettings: {
+          ...defaults.webglComparisonSettings,
+          ...settings.webglComparisonSettings,
+        },
+        scopesSettings: { ...defaults.scopesSettings, ...settings.scopesSettings },
+        quadViewSettings: { ...defaults.quadViewSettings, ...settings.quadViewSettings },
+        radialLoupeSettings: { ...defaults.radialLoupeSettings, ...settings.radialLoupeSettings },
+        gridTileSettings: { ...defaults.gridTileSettings, ...settings.gridTileSettings },
+        pixelGridSettings: { ...defaults.pixelGridSettings, ...settings.pixelGridSettings },
+        morphologicalSettings: {
+          ...defaults.morphologicalSettings,
+          ...settings.morphologicalSettings,
+        },
+        exportSettings: { ...defaults.exportSettings, ...settings.exportSettings },
       },
       keyframes,
     }
