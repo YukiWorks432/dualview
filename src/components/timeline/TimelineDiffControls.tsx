@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Loader2, Play, Square } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown, Loader2, Play, Square } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import {
@@ -7,13 +7,28 @@ import {
   resumeTimelineDiffAnalysis,
   startTimelineDiffAnalysis,
 } from '../../hooks/useTimelineDiff'
-import { navigateTimelineDiffHighlight } from '../../lib/media/timelineDiffNavigation'
-import { estimateTimelineDiffSeconds } from '../../lib/media/timelineDiffProgress'
+import {
+  inspectTimelineDiff,
+  navigateTimelineDiffHighlight,
+} from '../../lib/media/timelineDiffNavigation'
+import {
+  estimateTimelineDiffSeconds,
+  formatTimelineDiffEstimate,
+  timelineDiffProgressLabel,
+} from '../../lib/media/timelineDiffProgress'
+import { formatTime } from '../../lib/utils'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu'
 import { Select } from '../ui/select'
+import { formatDifferenceRate } from './formatDifferenceRate'
 import { TimelineDiffList } from './TimelineDiffList'
 
 function statusLabel(status: string): string {
@@ -60,21 +75,21 @@ export function TimelineDiffControls() {
   const setAreaThreshold = useTimelineDiffStore((state) => state.setAreaThreshold)
   const status = useTimelineDiffStore((state) => state.status)
   const message = useTimelineDiffStore((state) => state.message)
-  const progress = useTimelineDiffStore((state) => state.progress)
+  const progress = useTimelineDiffStore(timelineDiffProgressLabel)
   const highlightCount = useTimelineDiffStore((state) => state.segments.length)
   const overview = useTimelineDiffStore((state) => state.overview)
   const frameTable = useTimelineDiffStore((state) => state.frameTable)
   const samples = Object.entries(overview)
   let likelyCount = 0
   let pendingSamples = 0
-  let pendingLikelyCount = 0
+  const pendingLikely: { time: number; rate: number }[] = []
   for (const [index, frame] of samples) {
     const rate = frame.differenceRate ?? 0
     const likely = rate > 0 && rate >= areaThreshold
     if (likely) likelyCount++
     if (frameTable[Number(index)]) continue
     pendingSamples++
-    if (likely) pendingLikelyCount++
+    if (likely) pendingLikely.push({ time: frame.sampleTime, rate })
   }
   const hasHighlights = highlightCount > 0
   const completed = useTimelineDiffStore((state) => state.completedFrames)
@@ -107,7 +122,8 @@ export function TimelineDiffControls() {
           </span>
           {showScanSummary && (
             <span className="text-text-muted">
-              Scanned {progress}%{secondsLeft !== null && ` · about ${secondsLeft} s left`}
+              Scanned {progress}
+              {secondsLeft !== null && ` · about ${formatTimelineDiffEstimate(secondsLeft)} left`}
               {status === 'complete' &&
                 elapsedSeconds !== null &&
                 ` · ${elapsedSeconds.toFixed(1)} s`}
@@ -181,12 +197,7 @@ export function TimelineDiffControls() {
         className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
       >
         {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
-        {pendingSamples > 0 && (
-          <span className="text-amber-300">
-            Overview: {pendingLikelyCount} likely / {pendingSamples}{' '}
-            {pendingSamples === 1 ? 'sample' : 'samples'}
-          </span>
-        )}
+        {pendingSamples > 0 && <OverviewMenu samples={pendingLikely} total={pendingSamples} />}
         {pendingSamples > 0 && likelyCount >= samples.length * 0.8 && (
           <span className="text-amber-300">Check alignment, color, and timing</span>
         )}
@@ -283,13 +294,46 @@ export function TimelineDiffControls() {
             </span>
 
             <p className="mt-2">
-              Gray marks show overview samples. Yellow marks show samples above the highlight
-              threshold.
+              Yellow marks show likely differences. Gray marks show other samples. Click a mark or
+              choose a time in Overview to pause there. Only the full scan confirms differences.
             </p>
           </DialogContent>
         </Dialog>
       </div>
     </div>
+  )
+}
+
+function OverviewMenu(props: { samples: { time: number; rate: number }[]; total: number }) {
+  // 確定や新着によって、選ぼうとしている行が動かないようにする。
+  const [snapshot, setSnapshot] = useState<typeof props | null>(null)
+  const { samples, total } = snapshot ?? props
+  return (
+    <DropdownMenu onOpenChange={(open) => setSnapshot(open ? props : null)}>
+      <DropdownMenuTrigger
+        disabled={!samples.length}
+        className="surface-control ui-radius-sm inline-flex h-6 items-center gap-1 border px-1.5 text-amber-300"
+        title="Pause at a likely difference while the full scan continues"
+      >
+        Overview: {samples.length} likely / {total} {total === 1 ? 'sample' : 'samples'}
+        {samples.length > 0 && <ChevronDown className="h-3 w-3" aria-hidden="true" />}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        aria-label="Likely differences in overview samples"
+        className="max-h-[min(20rem,var(--available-height))] overflow-y-auto overscroll-contain"
+      >
+        {snapshot?.samples.map(({ time, rate }) => (
+          <DropdownMenuItem
+            key={time}
+            className="justify-between gap-6 text-xs tabular-nums"
+            onClick={() => inspectTimelineDiff(time)}
+          >
+            <span>{formatTime(time)}</span>
+            <span className="text-amber-300">{formatDifferenceRate(rate, 2)}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

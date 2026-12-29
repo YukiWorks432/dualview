@@ -3,6 +3,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { requestTimelineDiffThumbnails } from '../../hooks/useTimelineDiff'
 import { inspectTimelineDiff } from '../../lib/media/timelineDiffNavigation'
+import { timelineDiffProgressLabel } from '../../lib/media/timelineDiffProgress'
 import type { TimelineDiffThumbnail } from '../../lib/media/timelineDiffThumbnails'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
@@ -47,7 +48,7 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
   const fingerprint = useTimelineDiffStore((state) => state.sourceFingerprint)
   const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
   const thumbnails = useTimelineDiffStore((state) => state.thumbnails)
-  const progress = useTimelineDiffStore((state) => state.progress)
+  const progress = useTimelineDiffStore(timelineDiffProgressLabel)
   const message = useTimelineDiffStore((state) => state.message)
   const [selectedTime] = useState(() => usePlaybackStore.getState().currentTime)
   const [requestedPage, setPage] = useState(() =>
@@ -110,7 +111,7 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
     <>
       <p className="text-xs text-text-secondary" role="status">
         {summary}
-        {showProgress && ` · Scanned ${progress}%`}
+        {showProgress && ` · Scanned ${progress}`}
         {(segments.length > 0 || showProgress || status === 'complete') &&
           ` · ${segments.length} highlighted ${segments.length === 1 ? 'interval' : 'intervals'}`}
         {message && status !== 'complete' && <span className="block">{message}</span>}

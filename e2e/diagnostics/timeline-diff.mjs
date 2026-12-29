@@ -70,6 +70,8 @@ if (
   )
 }
 const profile = process.env.TIMELINE_DIFF_PROFILE === '1'
+const traceFile = process.env.TIMELINE_DIFF_TRACE
+const hasAlpha = process.env.TIMELINE_DIFF_ALPHA === '1'
 const memoryEnabled = process.env.TIMELINE_DIFF_MEMORY === '1'
 const diagnosticThreeWay = process.env.TIMELINE_DIFF_THREE_WAY === '1'
 const diagnosticWholeRangeSplit = process.env.TIMELINE_DIFF_WHOLE_RANGE_SPLIT === '1'
@@ -120,12 +122,19 @@ try {
   if (!production) await server.listen()
   browser = await chromium.launch({
     executablePath: process.env.BROWSER_EXECUTABLE_PATH,
-    args: ['--mute-audio'],
+    args: ['--mute-audio', ...(process.env.TIMELINE_DIFF_GPU === '1' ? ['--enable-gpu'] : [])],
   })
   if (memoryEnabled) memory = await startChromiumMemorySampling(browser, () => 'comparison')
   const page = await browser.newPage()
   await page.route('**/benchmark.html', (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<input type="file" multiple>' }),
+    route.fulfill({
+      contentType: 'text/html',
+      headers: {
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+      },
+      body: '<input type="file" multiple>',
+    }),
   )
   await page.goto(new URL('benchmark.html', server.resolvedUrls.local[0]).href)
   await page.locator('input').setInputFiles([resolve(fileA), resolve(fileB)])
@@ -149,13 +158,15 @@ try {
       retained,
       referenceCount,
       overview,
+      hasAlpha,
+      trace,
     }) => {
       const files = [...document.querySelector('input').files]
       const sources = files.map((file, index) => ({
         file,
         id: index === 0 ? 'a' : 'b',
         type: 'video',
-        hasAlpha: false,
+        hasAlpha,
       }))
       const [a, b] = sources.map(({ id }, index) => ({
         id,
@@ -248,6 +259,7 @@ try {
             frames[startIndex + i] = frame
           })
         }
+        const events = []
         let firstResultMs
         let firstTailHighlightMs
         let firstOverviewHighlight
@@ -261,6 +273,14 @@ try {
             start = performance.now()
             worker.postMessage(request)
           } else if (data.type === 'overview') {
+            if (trace)
+              events.push({
+                ms: performance.now() - start,
+                index: data.index,
+                sampleTime: data.frame.sampleTime,
+                differenceRate: data.frame.differenceRate,
+                histogram: data.frame.histogram,
+              })
             overviewSampleTimes.push(data.frame.sampleTime)
             if (data.frame.differenceRate >= 0.02) {
               overviewHighlightTimes.push(data.frame.sampleTime)
@@ -281,6 +301,8 @@ try {
               }
             }
             const { startIndex, frames: batch } = data.range
+            if (trace)
+              events.push({ ms: performance.now() - start, startIndex, count: batch.length })
             for (const [offset, frame] of batch.entries()) {
               const index = startIndex + offset
               if (frames[index]) {
@@ -316,6 +338,8 @@ try {
             }
             resolve({
               ms: performance.now() - start,
+              events,
+              isolated: crossOriginIsolated,
               firstResultMs,
               firstTailHighlightMs,
               firstOverviewHighlight,
@@ -367,9 +391,16 @@ try {
       })),
       referenceCount: reference?.length,
       overview: process.env.TIMELINE_DIFF_OVERVIEW !== '0',
+      hasAlpha,
+      trace: Boolean(traceFile),
     },
   )
-  const { frames, ...counts } = result
+  const { frames, events, ...counts } = result
+  const withHistograms = (entries) =>
+    JSON.stringify(entries, (_, value) =>
+      value instanceof Uint32Array ? Array.from(value) : value,
+    )
+  if (traceFile) await writeFile(traceFile, withHistograms(events), { flag: 'wx' })
   const encodeScores = (scores) =>
     JSON.stringify(scores, (key, value) => (key === 'histogram' ? undefined : value))
   const json = encodeScores(frames)
@@ -408,18 +439,13 @@ try {
   const samples = await memory?.stop()
   const readings = samples?.map((s) => s.rssBytes).filter(Number.isFinite)
   if (process.env.TIMELINE_DIFF_FRAMES)
-    await writeFile(
-      process.env.TIMELINE_DIFF_FRAMES,
-      JSON.stringify(frames, (_, value) =>
-        value instanceof Uint32Array ? Array.from(value) : value,
-      ),
-      { flag: 'wx' },
-    )
+    await writeFile(process.env.TIMELINE_DIFF_FRAMES, withHistograms(frames), { flag: 'wx' })
   const statuses = {}
   for (const { status } of frames) statuses[status] = (statuses[status] ?? 0) + 1
   console.log(
     JSON.stringify({
       chromium: browser.version(),
+      hasAlpha,
       production,
       duration,
       offsets,

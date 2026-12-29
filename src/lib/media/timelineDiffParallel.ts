@@ -40,7 +40,8 @@ export interface SourceMetadata {
   displayHeight: number
   orderedRead: boolean
   scaleFormat?: 'uhd-avc' | 'dci-avc' | 'uhd-hevc'
-  avcKeyTimes?: Set<number>
+  proResPacketSizes?: Map<number, number>
+  parallelKeys?: { codec: 'avc' | 'prores'; times: Set<number> }
   overviewDecodeCosts?: Map<number, number>
   unsupportedReason?: string
 }
@@ -88,8 +89,8 @@ export function findTimelineDiffPriorityRange(
 
   // planTimelineDiff がフレーム時刻の対応を確認済み。キー検索は元の提示時刻を使う。
   const a = metadata.get(request.clipsA[0].mediaId)!
-  const keysB = metadata.get(request.clipsB[0].mediaId)!.avcKeyTimes!
-  const keysA = a.avcKeyTimes!
+  const keysB = metadata.get(request.clipsB[0].mediaId)!.parallelKeys!.times
+  const keysA = a.parallelKeys!.times
   let keyA = -Infinity
   let keyB = -Infinity
   let keyIndex = -1
@@ -168,7 +169,14 @@ export function planTimelineDiff(
 
   const a = metadata.get(clipsA[0].mediaId)
   const b = metadata.get(clipsB[0].mediaId)
-  if (!a?.avcKeyTimes || !b?.avcKeyTimes || !a.orderedRead || !b.orderedRead) return null
+  if (
+    !a?.parallelKeys ||
+    !b?.parallelKeys ||
+    a.parallelKeys.codec !== b.parallelKeys.codec ||
+    !a.orderedRead ||
+    !b.orderedRead
+  )
+    return null
 
   const count = times.length - 1
   if (count < 2 || a.frames.length !== count || b.frames.length !== count) return null
@@ -208,8 +216,8 @@ export function planTimelineDiff(
       return null
 
     if (!request.parallel || duration - times[rangeStart] < 10) continue
-    const isKeyA = a.avcKeyTimes.has(frame.timestamp)
-    const isKeyB = b.avcKeyTimes.has(frame.timestamp)
+    const isKeyA = a.parallelKeys.times.has(frame.timestamp)
+    const isKeyB = b.parallelKeys.times.has(frame.timestamp)
     if (isKeyA) keyA = frame.timestamp
     if (isKeyB) keyB = frame.timestamp
     if (triple && isKeyA && isKeyB) {
@@ -344,6 +352,9 @@ export function startTimelineDiffTail(
     },
     notifyPriority() {
       wake?.()
+    },
+    previewActivity(playing: boolean) {
+      if (!closed) worker.postMessage({ type: 'previewActivity', jobId: request.jobId, playing })
     },
     async wait(shouldWait = () => true) {
       deadline ??= performance.now() + 5000

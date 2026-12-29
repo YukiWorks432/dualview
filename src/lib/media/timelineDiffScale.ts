@@ -27,6 +27,7 @@ export function createTimelineDiffScaler(
   profile?: TimelineDiffProfile,
   pack = false,
   batch?: OffscreenCanvasRenderingContext2D | null,
+  softwareOverview = false,
 ) {
   // Firefoxでは不透明な描画面への描画にMediabunnyの回避処理が必要。
   if (navigator.userAgent.includes('Firefox')) return null
@@ -54,7 +55,10 @@ export function createTimelineDiffScaler(
     out.imageSmoothingQuality = 'high'
     // 共有面では描画先以外のもう片側を保持する。
     out.globalCompositeOperation = packed ? 'source-over' : 'copy'
-    const samples = new VideoSampleSink(track)
+    const samples = new VideoSampleSink(
+      track,
+      softwareOverview ? { hardwareAcceleration: 'prefer-software' } : undefined,
+    )
     let disabled = false
     const draw = (frame: VideoSample) => {
       try {

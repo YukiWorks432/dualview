@@ -2,6 +2,14 @@ export function timelineDiffProgressPercent(scanned: number, total: number): num
   return total > 0 ? Math.min(99, Math.floor((scanned * 100) / total)) : 0
 }
 
+export function timelineDiffProgressLabel(state: { progress: number; completedFrames: number }) {
+  return state.progress === 0 && state.completedFrames > 0 ? '<1%' : `${state.progress}%`
+}
+
+export function formatTimelineDiffEstimate(seconds: number) {
+  return seconds >= 120 ? `${Math.round(seconds / 60)} min` : `${seconds} s`
+}
+
 interface ScanSample {
   time: number
   frames: number

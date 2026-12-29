@@ -90,9 +90,12 @@ The first analysis starts automatically once both tracks have supported videos. 
 timeline to run it again. Click the difference lane to seek, or use its previous/next controls to visit
 highlighted intervals. Adjust thresholds and resolution as needed.
 
-The overview samples the timeline for up to one second before the full scan. Videos shorter than 60 seconds use a shorter time budget. It can sample between
-keyframes when time allows. Overview shows likely differences and the number of sampled points
-still awaiting the full scan. Sampling can miss short changes, so wait for the full scan to finish.
+For ProRes pairs eligible for parallel analysis, the overview and full scan start together.
+For eligible 3840×2160 H.264 pairs at least 60 seconds long, keyframes get a head start of up
+to one second. Sampling continues during the scan when the browser reports at least eight
+logical processors and supports accelerated drawing. In other cases, sampling stops when
+the scan starts. The overview covers up to 300 points and can miss even a one-second change.
+Wait for the full scan to finish before deciding that the videos match.
 
 Open the Differences list to see each highlighted interval's start, duration, peak difference,
 and the A, B, and difference mask thumbnails at the peak frame. Compared intervals appear during
@@ -109,31 +112,36 @@ When a comparison includes ProRes, playback and seeking take priority over analy
 automatically returns to its usual pace when you stop interacting with the preview.
 
 At standard resolution, DualView automatically compares up to two sections in parallel when each track
-has one unedited H.264 video with matching frame times and a duration of at least 10 seconds.
+has one unedited video with matching frame times and a duration of at least 10 seconds.
+Both videos must be H.264 or both must be ProRes.
 It prioritizes the playhead at the start of analysis, seek destinations, or the beginning of the loop.
 It scans forward from a safe keyframe and finishes any unscanned intervals.
 Parallel processing uses more memory. If the device or keyframes are unsuitable, analysis
 proceeds sequentially. The difference lane shows intervals as soon as they are compared.
 Click a highlight or use the previous/next controls to inspect it.
-`Scanned` shows the percentage of intervals processed, and `found` counts the highlighted ranges.
+`Scanned` shows the percentage of intervals processed. It reads `<1%` from the first result
+until the scan reaches 1%. `found` counts the highlighted ranges.
 
-At the start of analysis, a brief overview compares a sample of frames. Gray marks at the top of
-the difference lane show sampled positions. Yellow marks show samples above the difference area
-threshold. Hover over a mark for its time and differing area. `Overview` counts likely differences
-still awaiting full comparison. If most samples show differences, check alignment, color, and timing.
+Gray marks at the top of the difference lane show sampled positions. Yellow marks show
+samples that meet the difference area threshold. Hover for the time and differing area or click
+a mark to pause at the sampled frame. `Overview` counts likely differences and sampled points
+still awaiting full comparison. Open it to pick a likely difference by time and area. The rows
+stay in place while the menu is open. Reopen it for new results. If most samples show
+differences, check alignment, color, and timing.
 
 Overview samples do not count toward `Scanned` or `found` and are skipped by difference navigation.
 As full comparison reaches each interval, its result replaces the overview mark. The full comparison
 can find single-frame differences that the overview misses. Canceling analysis clears the overview.
 Hatching marks unscanned areas. Highlights stop at these gaps. Thin vertical lines mark worker
-positions. An estimated time remaining appears when scanning reaches a steady pace. The estimate
-is hidden while ProRes preview takes priority. On completion, the display shows elapsed time and
-the highlight count.
+positions. Once scanning reaches a steady pace, the estimate shows minutes for waits of two
+minutes or more and seconds for shorter waits. It is hidden while ProRes preview takes priority.
+On completion, the display shows elapsed time and the highlight count.
 
 `Cancel` keeps every finished interval, including those beyond unscanned areas. With one unedited
-H.264 video per track and matching frame times at standard resolution, `Resume` appears when
-those results can be reused. Choose `Resume` to process the remaining intervals or `Analyze` to
-start over. You can change either threshold before resuming. Reloading the page clears the results.
+video per track, matching frame times, and standard resolution, `Resume` appears for H.264
+pairs and ProRes pairs when those results can be reused. Choose `Resume` to process the
+remaining intervals or `Analyze` to start over. You can change either threshold before resuming.
+Reloading the page clears the results.
 
 Resolution changes can be staged while analysis results exist. Choose **Apply & Analyze** to
 analyze at the selected resolution, **Apply & Restore** to reuse a retained result, or **Discard**

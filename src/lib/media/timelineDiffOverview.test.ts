@@ -104,6 +104,51 @@ describe('timeline difference overview', () => {
     }
   })
 
+  it('keeps one point per second and decodes each shared AVC group in order after its key', () => {
+    const source = video(Array.from({ length: 600 }, (_, i) => i % 10))
+    const times = Array.from({ length: 601 }, (_, i) => i / 2)
+    const points = selectTimelineDiffOverview(
+      [clip('a', 0, 300)],
+      [clip('b', 0, 300)],
+      new Map([
+        ['a', source],
+        ['b', source],
+      ]),
+      times,
+      'avc',
+    ).map(({ index }) => times[index])
+    const keys = Array.from({ length: 60 }, (_, i) => i * 5)
+    expect(points.slice(0, 60).sort((a, b) => a - b)).toEqual(keys)
+    for (const key of keys) {
+      const at = points.indexOf(key + 1)
+      expect(points.slice(at, at + 4)).toEqual([key + 1, key + 2, key + 3, key + 4])
+    }
+    expect(points).toHaveLength(300)
+    expect(points.slice(60, 68)).toEqual(expect.arrayContaining([146, 296]))
+  })
+
+  it('uses ProRes packet lengths for priority while still sampling equal-length frames', () => {
+    const source = video(Array<number>(12).fill(0))
+    const timing = source.frames.map(({ timestamp }) => timestamp)
+    const a = { ...source, proResPacketSizes: new Map(timing.map((time) => [time, 100])) }
+    const b = {
+      ...source,
+      proResPacketSizes: new Map(timing.map((time) => [time, time === 4 ? 92 : 100])),
+    }
+    const points = selectTimelineDiffOverview(
+      [clip('a')],
+      [clip('b')],
+      new Map([
+        ['a', a],
+        ['b', b],
+      ]),
+      [...timing, 6],
+      'prores',
+    ).map(({ index }) => timing[index])
+    expect(points[0]).toBe(4)
+    expect(points.slice(1).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 5])
+  })
+
   it('omits windows with gaps or unsupported sources', () => {
     const intra = video(Array<number>(12).fill(0))
     expect(selectedTimes(intra, intra, clip('b', 2, 4))).toEqual([2, 3])

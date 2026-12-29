@@ -72,6 +72,87 @@ test('cancels from the overview without counting samples as inspected intervals'
   await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
 })
 
+test('inspects the exact overview sample without counting or navigating it as a confirmed change', async ({
+  page,
+}) => {
+  await page.route('**/overview.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }),
+  )
+  await page.goto('/overview.html')
+  await page.evaluate(async () => {
+    const { mountTimelineDiffProgressFixture, useTimelineDiffStore } =
+      await import('/e2e/timelineDiffProgressFixture.tsx')
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    useTimelineStore.setState({ duration: 10, frameRate: 60 })
+    mountTimelineDiffProgressFixture()
+    const store = useTimelineDiffStore.getState()
+    store.beginAnalysis('overview', 'comparison')
+    for (const [index, differenceRate] of [
+      [300, 0.13],
+      [60, 0.01],
+    ]) {
+      store.receiveOverview('overview', index, {
+        startTime: index / 60,
+        endTime: (index + 1) / 60,
+        sampleTime: (index + 0.5) / 60,
+        status: 'compared',
+        differenceRate,
+      })
+    }
+    usePlaybackStore.setState({ isPlaying: true })
+  })
+  const sampleTime = 5 + 1 / 120
+  const readPlayback = () =>
+    page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      const { currentTime, isPlaying } = usePlaybackStore.getState()
+      return { currentTime, isPlaying }
+    })
+  const menu = page.getByRole('button', { name: /Overview: 1 likely \/ 2 samples/ })
+  await menu.click()
+  const item = page.getByRole('menuitem')
+  await expect(item).toHaveCount(1)
+  // 選択中に手前の候補が届いても、表示中の件数と行はそろったままにする。
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineDiffStore.getState().receiveOverview('overview', 240, {
+      startTime: 4,
+      endTime: 4 + 1 / 60,
+      sampleTime: 4 + 1 / 120,
+      status: 'compared',
+      differenceRate: 0.2,
+    })
+  })
+  await expect(page.locator('[data-overview-likely="true"]')).toHaveCount(2)
+  await expect(menu).toBeVisible()
+  await expect(item).toContainText('13.00%')
+  await item.press('Enter')
+  await expect(page.getByRole('button', { name: /Overview: 2 likely \/ 3 samples/ })).toBeVisible()
+  expect(await readPlayback()).toEqual({ currentTime: sampleTime, isPlaying: false })
+  await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
+  await expect(page.getByRole('group', { name: 'Analysis actions' })).toContainText('Scanned 0%')
+  await expect(page.getByRole('group', { name: 'Analysis settings' })).toContainText('0 found')
+
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    usePlaybackStore.getState().seek(0)
+  })
+  const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
+  // 1 px ずれて押しても、観測した時刻へ移動する。
+  await lane.click({ position: { x: sampleTime * 160 + 1, y: 3 } })
+  expect(await readPlayback()).toEqual({ currentTime: sampleTime, isPlaying: false })
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    const store = useTimelineDiffStore.getState()
+    store.receiveFrames('overview', { startIndex: 240, frames: [store.overview[240]] }, 600)
+    store.receiveFrames('overview', { startIndex: 300, frames: [store.overview[300]] }, 600)
+  })
+  await expect(page.getByRole('button', { name: /Overview: 0 likely \/ 1 sample/ })).toBeDisabled()
+  await expect(page.getByRole('group', { name: 'Analysis actions' })).toContainText('Scanned <1%')
+  await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeEnabled()
+})
+
 async function sampleFrameDifferenceRates(
   lane: import('@playwright/test').Locator,
   duration: number,

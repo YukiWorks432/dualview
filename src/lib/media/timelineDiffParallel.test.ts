@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { collectTimelineDiffEventTimes, type TimelineDiffFrameScore } from './timelineDiff'
 import {
+  findTimelineDiffPriorityRange,
   planTimelineDiff,
   matchesResumePoint,
   startTimelineDiffTail,
@@ -28,7 +29,7 @@ function example() {
       displayWidth: 3840,
       displayHeight: 2160,
       orderedRead: true,
-      avcKeyTimes: new Set(keys),
+      parallelKeys: { codec: 'avc', times: new Set(keys) },
     }
   }
   const a = video([0, 4, 5, 6, 11])
@@ -58,7 +59,9 @@ function fiveMinuteExample(period: number) {
   const times = Array.from({ length: 9001 }, (_, index) => index / 30)
   for (const track of [a, b]) {
     track.frames = times.slice(0, -1).map((timestamp) => ({ timestamp, duration: 1 / 30 }))
-    track.avcKeyTimes = new Set(times.filter((_, i) => i % (track === a ? 150 : period) === 0))
+    track.parallelKeys!.times = new Set(
+      times.filter((_, i) => i % (track === a ? 150 : period) === 0),
+    )
   }
   return { input, metadata, times, b }
 }
@@ -69,17 +72,41 @@ describe('timeline difference partitioning', () => {
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(5)
   })
 
+  it('partitions aligned ProRes at the midpoint and keeps mixed formats on the regular path', () => {
+    const { input, metadata, eventTimes, a, b } = example()
+    a.parallelKeys = { codec: 'prores', times: new Set(a.frames.map((frame) => frame.timestamp)) }
+    expect(planTimelineDiff(input, metadata, eventTimes)).toBeNull()
+    b.parallelKeys = { codec: 'prores', times: new Set(b.frames.map((frame) => frame.timestamp)) }
+    expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(6)
+    expect(
+      findTimelineDiffPriorityRange(
+        { time: 9.5 },
+        input,
+        metadata,
+        eventTimes,
+        new Uint8Array(12),
+        1,
+      ),
+    ).toEqual({
+      startIndex: 9,
+      endIndex: 12,
+      keyTime: 9,
+    })
+    input.clipsB[0].inPoint = 1
+    expect(planTimelineDiff(input, metadata, eventTimes)).toBeNull()
+  })
+
   it('keeps a single scan if the only common keys are near the ends', () => {
     const { input, metadata, eventTimes, b } = example()
-    b.avcKeyTimes = new Set([0, 8, 11])
+    b.parallelKeys!.times = new Set([0, 8, 11])
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBeNull()
   })
 
   it('allows one second of preceding decode only if no common middle key exists', () => {
     const { input, metadata, eventTimes, b } = example()
-    b.avcKeyTimes = new Set([0, 7, 11])
+    b.parallelKeys!.times = new Set([0, 7, 11])
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(7)
-    b.avcKeyTimes.add(4)
+    b.parallelKeys!.times.add(4)
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(4)
   })
 
@@ -106,7 +133,7 @@ describe('timeline difference partitioning', () => {
       split: 3000,
       secondSplit: 6000,
     })
-    b.avcKeyTimes = new Set([0, 150])
+    b.parallelKeys!.times = new Set([0, 150])
     expect(planTimelineDiff({ ...input, diagnosticThreeWay: true }, metadata, times)).toEqual({
       split: 4500,
     })
@@ -165,9 +192,9 @@ describe('timeline difference partitioning', () => {
       },
     ],
     [
-      'non-AVC or alpha',
+      'source without eligible split keys',
       ({ b }) => {
-        b.avcKeyTimes = undefined
+        b.parallelKeys = undefined
       },
     ],
     [
