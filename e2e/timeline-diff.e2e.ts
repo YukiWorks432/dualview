@@ -308,25 +308,55 @@ async function openUhdAvcPair(page: import('@playwright/test').Page) {
   return actions
 }
 
-for (const release of ['both videos finish seeking', 'the original seek deadline expires']) {
-  test(`keeps 4K AVC preview priority across repeated seeks until ${release}`, async ({ page }) => {
+for (const [mode, start, release] of [
+  ['slider', 'before seek', 'seeked'],
+  ['slider', 'before seek', 'deadline'],
+  ['split', 'before seek', 'seeked'],
+  ['quad', 'before seek', 'deadline'],
+  ['slider', 'during seek', 'deadline'],
+  ['split', 'during seek without a start event', 'seeked'],
+] as const) {
+  test(`keeps 4K AVC preview priority in ${mode} when started ${start} until ${release}`, async ({
+    page,
+  }) => {
     await page.clock.install()
     const actions = await openUhdAvcPair(page)
-    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 60_000)))
-    const previews = page.locator('video[data-track]')
+    await page.evaluate(async (mode) => {
+      const { useProjectStore } = await import('/src/stores/projectStore.ts')
+      useProjectStore.getState().setComparisonMode(mode)
+    }, mode)
+    const previews = page.locator('video[data-frame-source-media-id]')
     await expect(previews).toHaveCount(2)
-    await page.evaluate(async () => {
+    await expect
+      .poll(() =>
+        previews.evaluateAll((videos) =>
+          videos.every(
+            (video) => video instanceof HTMLVideoElement && video.readyState >= 2 && !video.seeking,
+          ),
+        ),
+      )
+      .toBe(true)
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 60_000)))
+    await page.evaluate(async (start) => {
       const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
       const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
       useTimelineStore.getState().setDuration(60)
-      startTimelineDiffAnalysis()
+      if (start === 'before seek') startTimelineDiffAnalysis()
       // 両方の動画がシーク中なら、位置を再指定しても新しい seeking は届かない。
-      for (const video of document.querySelectorAll('video[data-track]')) {
+      for (const video of document.querySelectorAll('video[data-frame-source-media-id]')) {
         Object.defineProperty(video, 'seeking', { configurable: true, value: true })
-        video.dispatchEvent(new Event('seeking'))
+        if (start !== 'during seek without a start event') video.dispatchEvent(new Event('seeking'))
       }
-    })
-    await page.clock.fastForward(2400)
+    }, start)
+    if (start !== 'before seek') {
+      await page.clock.fastForward(600)
+      await page.evaluate(async () => {
+        const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+        startTimelineDiffAnalysis()
+      })
+      expect(await actions.textContent()).toContain('Preview priority')
+    }
+    await page.clock.fastForward(start === 'before seek' ? 2400 : 1800)
     await page.evaluate(async () => {
       const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
       usePlaybackStore.getState().seek(0)
@@ -334,7 +364,7 @@ for (const release of ['both videos finish seeking', 'the original seek deadline
     await page.clock.fastForward(600)
     expect(await actions.textContent()).toContain('Preview priority')
 
-    if (release === 'both videos finish seeking') {
+    if (release === 'seeked') {
       for (const index of [0, 1]) {
         await previews.nth(index).evaluate((video) => {
           Reflect.deleteProperty(video, 'seeking')
@@ -346,6 +376,14 @@ for (const release of ['both videos finish seeking', 'the original seek deadline
       await page.clock.fastForward(600)
     }
     await expect(actions).toContainText('Complete')
+    if (release === 'deadline' && start === 'during seek') {
+      // 完了通知が来ないまま再解析しても、同じシークのために再度待たない。
+      await page.evaluate(async () => {
+        const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+        startTimelineDiffAnalysis()
+      })
+      await expect(actions).toContainText('Complete')
+    }
   })
 }
 

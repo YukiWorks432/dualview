@@ -27,13 +27,32 @@ interface ActiveJob {
   worker: Worker
   jobId: string
   previewPriority: TimelineDiffRequest['previewPriority']
-  seeking: boolean
+}
+
+const PREVIEW_VIDEO = 'video[data-frame-source-media-id]'
+// シークは解析の開始・再開をまたぐ。期限切れ後も video.seeking が残る場合がある。
+let previewSeek: 'idle' | 'expired' | number = 'idle'
+
+function isPreviewSeeking() {
+  return Array.from(document.querySelectorAll<HTMLVideoElement>(PREVIEW_VIDEO)).some(
+    (video) => video.seeking,
+  )
+}
+
+function setPreviewSeek(state: 'seeking' | 'idle' | 'expired') {
+  if (typeof previewSeek === 'number') clearTimeout(previewSeek)
+  // 表示の切り替えで seeked が届かなくても復号を再開する。
+  previewSeek =
+    state === 'seeking' ? window.setTimeout(() => setPreviewSeek('expired'), 3600) : state
+  if (activeJob?.previewPriority === 'avc') {
+    notifyPreviewActivity(usePlaybackStore.getState().isPlaying)
+  }
 }
 
 function notifyPreviewActivity(playing: boolean) {
   if (!activeJob?.previewPriority) return
   // 再指定は動画側で保留されることがある。実際のシークの終了と区別する。
-  const seeking = !playing && activeJob.seeking
+  const seeking = !playing && activeJob.previewPriority === 'avc' && typeof previewSeek === 'number'
   if (useTimelineDiffStore.getState().jobId === activeJob.jobId) {
     useTimelineDiffStore.setState({
       previewPriorityUntil:
@@ -245,7 +264,7 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     return
   }
 
-  activeJob = { worker, jobId, previewPriority: snapshot.input.previewPriority, seeking: false }
+  activeJob = { worker, jobId, previewPriority: snapshot.input.previewPriority }
   worker.addEventListener('message', (event: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (activeJob?.worker !== worker || event.data.jobId !== jobId) return
 
@@ -289,7 +308,13 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
       input: { ...snapshot.input, priority: getAnalysisPriority() },
       resume,
     })
-    if (usePlaybackStore.getState().isPlaying) notifyPreviewActivity(true)
+    const playing = usePlaybackStore.getState().isPlaying
+    const avc = activeJob.previewPriority === 'avc'
+    if (avc && previewSeek === 'idle' && isPreviewSeeking()) {
+      setPreviewSeek('seeking')
+    } else if (playing || (avc && typeof previewSeek === 'number')) {
+      notifyPreviewActivity(playing)
+    }
   } catch (error) {
     useTimelineDiffStore
       .getState()
@@ -417,34 +442,11 @@ export function useTimelineDiffLifecycle(): void {
       scheduleAutoAnalysis()
     }
 
-    // 表示用の両動画が目的のフレームに移動するまで、解析用の復号を控える。
-    let seekTimeout: number | undefined
     const onSeek = (event: Event) => {
-      const job = activeJob
-      if (
-        job?.previewPriority !== 'avc' ||
-        !(event.target instanceof HTMLVideoElement) ||
-        !event.target.dataset.track
-      )
+      if (!(event.target instanceof HTMLVideoElement) || !event.target.matches(PREVIEW_VIDEO))
         return
-      if (
-        event.type === 'seeked' &&
-        Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-track]')).some(
-          (video) => video.seeking,
-        )
-      )
-        return
-
-      clearTimeout(seekTimeout)
-      job.seeking = event.type === 'seeking'
-      if (!usePlaybackStore.getState().isPlaying) notifyPreviewActivity(false)
-      // 表示の切り替えで seeked が届かなくても、同じ解析を再開できるようにする。
-      if (job.seeking)
-        seekTimeout = window.setTimeout(() => {
-          job.seeking = false
-          if (activeJob === job && !usePlaybackStore.getState().isPlaying)
-            notifyPreviewActivity(false)
-        }, 3600)
+      if (event.type === 'seeked' && isPreviewSeeking()) return
+      setPreviewSeek(event.type === 'seeking' ? 'seeking' : 'idle')
     }
     document.addEventListener('seeking', onSeek, true)
     document.addEventListener('seeked', onSeek, true)
@@ -488,7 +490,8 @@ export function useTimelineDiffLifecycle(): void {
       if (analysisSettledListener === scheduleAutoAnalysis) analysisSettledListener = null
       unsubscribeTimeline()
       unsubscribePlayback()
-      clearTimeout(seekTimeout)
+      if (typeof previewSeek === 'number') clearTimeout(previewSeek)
+      previewSeek = 'idle'
       document.removeEventListener('seeking', onSeek, true)
       document.removeEventListener('seeked', onSeek, true)
       unsubscribeMedia()
