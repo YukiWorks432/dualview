@@ -130,9 +130,10 @@ try {
     const sourceIds = new WeakMap()
     const drawn = new WeakMap()
     let nextSourceId = 0
-    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')
-    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
-      ...time,
+    // 抽出は常に1素材ずつ進む。途中でシークに切り替わっても同じ動画の番号を使う。
+    const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      ...src,
       set(value) {
         if (
           this instanceof HTMLVideoElement &&
@@ -141,7 +142,16 @@ try {
           this.crossOrigin === 'anonymous' &&
           this.muted
         ) {
-          if (!sourceIds.has(this)) sourceIds.set(this, ++nextSourceId)
+          sourceIds.set(this, ++nextSourceId)
+        }
+        src.set.call(this, value)
+      },
+    })
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...time,
+      set(value) {
+        if (sourceIds.has(this)) {
           const sample = { source: sourceIds.get(this), requested: value, start: performance.now() }
           active.set(this, sample)
           state.thumbnails.push(sample)
@@ -154,9 +164,8 @@ try {
       if (this.canvas.width === 80 && this.canvas.height === 45) {
         if (typeof VideoFrame !== 'undefined' && source instanceof VideoFrame) {
           // 順次取得ではシーク要求がない。描画したフレームの時刻を直接読む。
-          if (!sourceIds.has(this.canvas)) sourceIds.set(this.canvas, ++nextSourceId)
           const sample = {
-            source: sourceIds.get(this.canvas),
+            source: nextSourceId,
             requested: null,
             actual: source.timestamp / 1e6,
           }

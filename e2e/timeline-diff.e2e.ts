@@ -72,6 +72,48 @@ test('cancels from the overview without counting samples as inspected intervals'
   await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
 })
 
+test('先読みの候補が増えても操作中のマーカーが動かない', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(async () => {
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    const project = usePersistenceStore.getState()
+    return project.currentProjectId && !project.isLoading
+  })
+  await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    useTimelineStore.getState().addMarker('Review')
+  })
+  const marker = page.getByRole('button', { name: 'Jump to marker Review' })
+  const top = () => marker.evaluate((node) => node.getBoundingClientRect().top)
+  for (const width of [1440, 800, 1920]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.evaluate(async () => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      useTimelineDiffStore.getState().beginAnalysis('check', 'pair')
+    })
+    await expect(page.getByRole('group', { name: 'Analysis actions' })).toContainText('Scanned 0%')
+    await marker.hover()
+    const original = await top()
+    await page.evaluate(async () => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      const store = useTimelineDiffStore.getState()
+      for (const index of [0, 30]) {
+        store.receiveOverview('check', index, {
+          startTime: index / 60,
+          endTime: (index + 1) / 60,
+          sampleTime: (index + 0.5) / 60,
+          status: 'compared',
+          differenceRate: index === 0 ? 0 : 0.1,
+        })
+      }
+    })
+    await expect(page.getByRole('button', { name: /Overview: 1 likely/ })).toBeEnabled()
+    expect(await top()).toBe(original)
+    await expect(page.getByRole('button', { name: 'Remove marker Review' })).toBeVisible()
+    await expect(page.getByTitle('Add new track', { exact: true })).toBeInViewport({ ratio: 1 })
+  }
+})
+
 test('inspects the exact overview sample without counting or navigating it as a confirmed change', async ({
   page,
 }) => {

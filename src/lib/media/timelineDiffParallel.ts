@@ -285,6 +285,7 @@ export function startTimelineDiffTail(
   let received = request.startIndex
   let wake: (() => void) | undefined
   let deadline: number | undefined
+  let previewPaused = false
   let failure: string | undefined
   let profile: TimelineDiffProfile[] | undefined
 
@@ -303,6 +304,7 @@ export function startTimelineDiffTail(
 
   function cancel() {
     worker.postMessage({ type: 'cancel', jobId: request.jobId })
+    wake?.()
   }
 
   worker.onmessage = ({ data }: MessageEvent<TimelineDiffWorkerResponse>) => {
@@ -356,18 +358,28 @@ export function startTimelineDiffTail(
       wake?.()
     },
     previewActivity(playing: boolean) {
-      if (!closed) worker.postMessage({ type: 'previewActivity', jobId: request.jobId, playing })
+      if (closed) return
+      worker.postMessage({ type: 'previewActivity', jobId: request.jobId, playing })
+      // 4K AVC の再生中は子も復号を止める。停止後または中止後に改めて応答を待つ。
+      if (request.input.previewPriority === 'avc' && !signal.aborted) {
+        previewPaused = playing
+        deadline = undefined
+        wake?.()
+      }
     },
     async wait(shouldWait = () => true) {
-      deadline ??= performance.now() + 5000
       while (!closed && shouldWait()) {
-        const remaining = deadline - performance.now()
+        const now = performance.now()
+        const remaining =
+          previewPaused && !signal.aborted ? Infinity : (deadline ??= now + 5000) - now
         if (remaining <= 0) {
           fail('timeout')
           break
         }
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => fail('timeout'), remaining)
+          const timer = Number.isFinite(remaining)
+            ? setTimeout(() => fail('timeout'), remaining)
+            : undefined
           wake = () => {
             clearTimeout(timer)
             wake = undefined

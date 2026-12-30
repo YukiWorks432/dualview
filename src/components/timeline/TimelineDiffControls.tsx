@@ -17,7 +17,7 @@ import {
   timelineDiffProgressLabel,
 } from '../../lib/media/timelineDiffProgress'
 import type { TimelineDiffThumbnail } from '../../lib/media/timelineDiffThumbnails'
-import { formatTime } from '../../lib/utils'
+import { cn, formatTime } from '../../lib/utils'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { Slider } from '../ui'
@@ -109,6 +109,8 @@ export function TimelineDiffControls() {
     (tracks.find((track) => track.type === 'b')?.clips.length ?? 0) > 0
   const isRunning = status === 'analyzing' || status === 'cancelling'
   const showScanSummary = isRunning || status === 'complete' || status === 'partial'
+  // 2本そろったら先読みの件数や残り時間のための行を確保し、時間軸の上下移動を防ぐ。
+  const reserveSummary = canAnalyze || showScanSummary
 
   return (
     <div
@@ -117,7 +119,12 @@ export function TimelineDiffControls() {
       aria-label="Timeline difference controls"
       className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-surface px-2 py-1 text-[10px] whitespace-nowrap"
     >
-      <div className="flex min-w-0 grow flex-wrap items-center gap-x-2 gap-y-1">
+      <div
+        className={cn(
+          'flex min-w-0 grow flex-wrap items-center gap-x-2 gap-y-1',
+          reserveSummary && '@max-[1536px]/timeline:basis-full',
+        )}
+      >
         <div
           role="group"
           aria-label="Analysis actions"
@@ -203,7 +210,10 @@ export function TimelineDiffControls() {
       <div
         role="group"
         aria-label="Analysis settings"
-        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+        className={cn(
+          'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1',
+          reserveSummary && 'md:@max-[752px]/timeline:min-h-15',
+        )}
       >
         {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
         {pendingSamples > 0 && (

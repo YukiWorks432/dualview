@@ -231,8 +231,9 @@ describe('timeline difference partitioning', () => {
   )
 })
 
-function startTail() {
+function startTail(previewPriority?: TimelineDiffRequest['previewPriority']) {
   const { input, metadata, eventTimes } = example()
+  input.previewPriority = previewPriority
   const request: TailRequest = {
     type: 'tail',
     jobId: 'job',
@@ -320,6 +321,44 @@ describe('timeline difference tail delivery', () => {
     expect(committed).toEqual([5])
     expect(terminate).toHaveBeenCalledOnce()
   })
+
+  it('can prioritize a new seek after a long AVC preview while waiting at the split', async () => {
+    vi.useFakeTimers()
+    const { tail, frame, committed, terminate } = startTail('avc')
+    let seekPending = false
+    const waiting = tail.wait(() => !seekPending)
+    await vi.advanceTimersByTimeAsync(4600)
+    tail.previewActivity(true)
+    await vi.advanceTimersByTimeAsync(12000)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(700)
+    seekPending = true
+    tail.notifyPriority()
+    expect(await waiting).toBe(false)
+    expect(terminate).not.toHaveBeenCalled()
+    frame(5)
+    expect(committed).toEqual([5])
+    tail.stop()
+  })
+
+  it.each(['resume', 'cancel'])(
+    'recovers an unresponsive AVC tail after preview %s',
+    async (action) => {
+      vi.useFakeTimers()
+      const { tail, abort, terminate } = startTail('avc')
+      tail.previewActivity(true)
+      const waiting = tail.wait()
+      await vi.advanceTimersByTimeAsync(9000)
+      if (action === 'cancel') abort.abort()
+      else tail.previewActivity(false)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(terminate).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await waiting
+      expect(tail.failure).toBe('timeout')
+      expect(terminate).toHaveBeenCalledOnce()
+    },
+  )
 
   it('starts a stall timeout only when the first worker needs the tail', async () => {
     vi.useFakeTimers()
