@@ -369,19 +369,18 @@ export function startTimelineDiffTail(
       wake?.()
     },
     previewActivity(playing: boolean, seeking = false) {
-      if (closed) return
+      if (closed || signal.aborted) return
       worker.postMessage({ type: 'previewActivity', jobId: request.jobId, playing, seeking })
-      if (request.input.previewPriority === 'avc' && !signal.aborted) {
-        // 再生停止後は改めて待つ。シークでは子が復号できた時間を引き継ぐ。
-        if (playing) resetTimeout()
-        else if (waitingSince !== undefined) {
-          const now = performance.now()
-          if (!previewPaused) timeoutMs -= Math.max(0, now - waitingSince)
-          waitingSince = now + TIMELINE_DIFF_PREVIEW_GRACE_MS
-        }
-        previewPaused = playing || seeking
-        wake?.()
+      // シーク中は両形式とも待機する。再生中も復号が進む ProRes では応答期限を保つ。
+      const avc = request.input.previewPriority === 'avc'
+      if (avc && playing) resetTimeout()
+      else if (waitingSince !== undefined) {
+        const now = performance.now()
+        if (!previewPaused) timeoutMs -= Math.max(0, now - waitingSince)
+        waitingSince = playing || seeking ? now : now + TIMELINE_DIFF_PREVIEW_GRACE_MS
       }
+      previewPaused = avc && (playing || seeking)
+      wake?.()
     },
     async wait(shouldWait = () => true) {
       while (!closed && shouldWait()) {

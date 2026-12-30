@@ -403,6 +403,51 @@ describe('timeline difference tail delivery', () => {
     expect(committed).toEqual([5])
   })
 
+  it('keeps a responsive ProRes tail across a long paused scrub', async () => {
+    vi.useFakeTimers()
+    const { tail, frame, committed, terminate } = startTail('prores')
+    let changed = false
+    const waiting = tail.wait(() => !changed)
+    await vi.advanceTimersByTimeAsync(2300)
+    changed = true
+    tail.previewActivity(false)
+    tail.notifyPriority()
+    expect(await waiting).toBe(false)
+    // 確定済みの範囲をドラッグしている間は、親も子も復号を休む。
+    for (let i = 0; i < 60; i++) {
+      await vi.advanceTimersByTimeAsync(100)
+      tail.previewActivity(false)
+      tail.notifyPriority()
+    }
+    await vi.advanceTimersByTimeAsync(350)
+    const resumed = tail.wait()
+    await vi.advanceTimersByTimeAsync(200)
+    frame(5)
+    expect(committed).toEqual([5])
+    expect(terminate).not.toHaveBeenCalled()
+    tail.stop()
+    await resumed
+  })
+
+  it('counts ProRes playback but excludes paused seek time from the same stall timeout', async () => {
+    vi.useFakeTimers()
+    const { tail, terminate } = startTail('prores')
+    const waiting = tail.wait()
+    await vi.advanceTimersByTimeAsync(3500)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(100)
+    // 再生するとシークの猶予中でも ProRes の復号は再開する。
+    tail.previewActivity(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(849)
+    expect(terminate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(terminate).toHaveBeenCalledOnce()
+    await waiting
+    expect(tail.failure).toBe('timeout')
+  })
+
   it('starts a stall timeout only when the first worker needs the tail', async () => {
     vi.useFakeTimers()
     const { tail, frame, committed, terminate } = startTail()
