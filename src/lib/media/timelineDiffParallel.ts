@@ -20,6 +20,7 @@ export interface TimelineDiffRequest {
   balanceResume?: boolean
   profile?: boolean
   priority?: TimelineDiffPriority
+  previewPriority?: 'avc' | 'prores'
   duration: number
   clipsA: TimelineClip[]
   clipsB: TimelineClip[]
@@ -130,6 +131,7 @@ export type TimelineDiffWorkerResponse =
       jobId: string
       index: number
       frame: TimelineDiffFrameScore
+      thumbnails?: TimelineDiffRange['thumbnails']
     }
   | {
       type: 'progress'

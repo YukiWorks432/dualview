@@ -25,6 +25,7 @@ import {
   startTimelineDiffTail,
   type SourceMetadata,
   type TailRequest,
+  type TimelineDiffRange,
   type TimelineDiffRequest,
   type TimelineDiffSource,
   type TimelineDiffWorkerResponse,
@@ -903,6 +904,7 @@ async function analyze(
     metadata: Map<string, SourceMetadata>,
     aligned: boolean,
     background?: 'avc' | 'prores',
+    splitIndex = 0,
   ) {
     const started = performance.now()
     const budget = timelineDiffOverviewBudgetMs(request.duration)
@@ -931,6 +933,7 @@ async function analyze(
         metadata,
         eventTimes,
         background,
+        splitIndex,
       )
       let software = false
       for (const [position, { index, clipA, clipB, a, b }] of candidates.entries()) {
@@ -976,15 +979,35 @@ async function analyze(
         }
         const [left, right] = await readPair(pair, a, b)
         if (shouldStop()) break
-        const frame = compareScore(
-          index,
-          pair,
-          left.data,
-          right.data,
-          left.opaque && right.opaque,
-          true,
-        )
-        if (!shouldStop() && !finished[index]) post({ type: 'overview', jobId, index, frame })
+        if (finished[index]) continue
+        const opaque = left.opaque && right.opaque
+        const frame = compareScore(index, pair, left.data, right.data, opaque, true)
+        const { colorThreshold, thumbnailAreaThreshold } = request
+        const rate = frame.differenceRate ?? 0
+        let thumbnails: TimelineDiffRange['thumbnails']
+        if (
+          background &&
+          thumbnailAreaThreshold !== undefined &&
+          rate > 0 &&
+          rate >= thumbnailAreaThreshold
+        ) {
+          try {
+            const pixels = sampleTimelineDiffThumbnail(
+              left.data,
+              right.data,
+              pair,
+              colorThreshold,
+              opaque,
+            )
+            const thumbnail = await encodeTimelineDiffThumbnail(frame.sampleTime, pixels)
+            if (thumbnail) thumbnails = { colorThreshold, entries: [thumbnail] }
+          } catch {
+            // 画像を作れない場合も、時刻と差分率を候補として返す。
+          }
+        }
+        if (!shouldStop() && !finished[index]) {
+          post({ type: 'overview', jobId, index, frame, thumbnails })
+        }
       }
     }
     await new Promise<void>((resolve) => {
@@ -1074,15 +1097,18 @@ async function analyze(
         (codec === 'avc' &&
           request.duration >= 60 &&
           navigator.hardwareConcurrency >= 8 &&
-          request.readbackBatchSize > 1 &&
+          !request.readback &&
           request.separateScale &&
-          a?.scaleFormat === 'uhd-avc' &&
-          b?.scaleFormat === 'uhd-avc')
+          (a?.scaleFormat === 'uhd-avc' || a?.scaleFormat === 'dci-avc') &&
+          a.scaleFormat === b?.scaleFormat)
           ? codec
           : undefined
-      const overview = runOverview(metadataByMediaId, plan !== null, background).catch(
-        () => undefined,
-      )
+      const overview = runOverview(
+        metadataByMediaId,
+        plan !== null,
+        background,
+        plan?.split ?? 0,
+      ).catch(() => undefined)
       if (background) {
         backgroundOverview = overview
         // 復号器が混雑する前に、従来と同じ最長1秒だけ共通キーを先に調べる。
@@ -1236,15 +1262,17 @@ async function analyze(
     }
 
     if (canPrioritize) notifyPriority = () => tails.forEach((tail) => tail.notifyPriority())
+    const yieldToPreview = () =>
+      playing ? request.previewPriority === 'avc' : performance.now() < previewUntil
     for (let index = firstIndex; index < endIndex; index++) {
-      // 再生中も解析を進める。停止・シーク時は先読みを解放し、連続操作が終わるのを待つ。
-      if (playing) {
+      // ProRes は再生中も少しずつ進める。4K H.264 はプレビューと復号器を取り合うため、停止後に再開する。
+      if (playing && request.previewPriority !== 'avc') {
         if (pending.length) await flushPending()
         await new Promise<void>((resolve) => setTimeout(resolve, 80))
       }
-      if (!playing && performance.now() < previewUntil) {
+      if (yieldToPreview()) {
         await disposeWorkspace()
-        while (!playing && performance.now() < previewUntil) {
+        while (yieldToPreview()) {
           assertNotCancelled(jobId)
           await new Promise<void>((resolve) => setTimeout(resolve, 80))
         }

@@ -5,6 +5,7 @@ import { requestTimelineDiffThumbnails } from '../../hooks/useTimelineDiff'
 import { inspectTimelineDiff } from '../../lib/media/timelineDiffNavigation'
 import { timelineDiffProgressLabel } from '../../lib/media/timelineDiffProgress'
 import type { TimelineDiffThumbnail } from '../../lib/media/timelineDiffThumbnails'
+import { cn } from '../../lib/utils'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog'
@@ -192,13 +193,17 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
   )
 }
 
-const DifferenceThumbnails = memo(function DifferenceThumbnails({
+export const DifferenceThumbnails = memo(function DifferenceThumbnails({
   thumbnail,
+  compact = false,
 }: {
   thumbnail: TimelineDiffThumbnail
+  compact?: boolean
 }) {
   return (
-    <span className="grid w-full grid-cols-3 gap-2">
+    <span
+      className={cn('grid grid-cols-3', compact ? 'w-[min(16rem,50vw)] gap-1' : 'w-full gap-2')}
+    >
       {['A', 'B', 'Difference mask'].map((label, index) => (
         <span key={label} className="grid gap-1 text-[10px] text-text-secondary">
           <img
@@ -209,9 +214,10 @@ const DifferenceThumbnails = memo(function DifferenceThumbnails({
               return () => URL.revokeObjectURL(url)
             }}
             alt={label}
-            className="h-16 w-full bg-black/30 object-contain"
+            loading={compact ? 'lazy' : 'eager'}
+            className={cn('w-full bg-black/30 object-contain', compact ? 'h-10' : 'h-16')}
           />
-          <span aria-hidden="true">{label}</span>
+          <span aria-hidden="true">{compact && index === 2 ? 'Mask' : label}</span>
         </span>
       ))}
     </span>

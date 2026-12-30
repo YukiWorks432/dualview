@@ -20,17 +20,16 @@ import type { TimelineClip } from '../types'
 interface TimelineDiffSnapshot {
   input: TimelineDiffRequest
   fingerprint: string
-  hasProRes: boolean
 }
 
 interface ActiveJob {
   worker: Worker
   jobId: string
-  hasProRes: boolean
+  previewPriority: TimelineDiffRequest['previewPriority']
 }
 
 function notifyPreviewActivity(playing: boolean) {
-  if (!activeJob?.hasProRes) return
+  if (!activeJob?.previewPriority) return
   if (useTimelineDiffStore.getState().jobId === activeJob.jobId) {
     useTimelineDiffStore.setState({
       previewPriorityUntil: playing ? Infinity : performance.now() + 350,
@@ -112,10 +111,25 @@ function buildSnapshot(
     resolution,
   })
 
+  const hasProRes = sources.some(({ id }) => mediaById.get(id)?.playbackBackend === 'mediabunny')
+  const largeAvc =
+    resolution === 'standard' &&
+    timeline.duration >= 60 &&
+    clipsA.length === 1 &&
+    clipsB.length === 1 &&
+    sources.length > 0 &&
+    sources.every(({ id }) => {
+      const media = mediaById.get(id)
+      return (
+        media?.videoCodec === 'avc' &&
+        media.height === 2160 &&
+        (media.width === 3840 || media.width === 4096)
+      )
+    })
   return {
     fingerprint,
-    hasProRes: sources.some(({ id }) => mediaById.get(id)?.playbackBackend === 'mediabunny'),
     input: {
+      previewPriority: hasProRes ? 'prores' : largeAvc ? 'avc' : undefined,
       parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
       balanceResume: import.meta.env.VITE_TIMELINE_DIFF_BALANCED_RESUME === '1',
       separateScale: true,
@@ -221,12 +235,13 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     return
   }
 
-  activeJob = { worker, jobId, hasProRes: snapshot.hasProRes }
+  activeJob = { worker, jobId, previewPriority: snapshot.input.previewPriority }
   worker.addEventListener('message', (event: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (activeJob?.worker !== worker || event.data.jobId !== jobId) return
 
     if (event.data.type === 'overview') {
-      useTimelineDiffStore.getState().receiveOverview(jobId, event.data.index, event.data.frame)
+      const { index, frame, thumbnails } = event.data
+      useTimelineDiffStore.getState().receiveOverview(jobId, index, frame, thumbnails)
       return
     }
     if (event.data.type === 'progress') {
@@ -392,6 +407,37 @@ export function useTimelineDiffLifecycle(): void {
       scheduleAutoAnalysis()
     }
 
+    // 表示用の両動画が目的のフレームに移動するまで、解析用の復号を控える。
+    let seekTimeout: number | undefined
+    const onSeek = (event: Event) => {
+      const job = activeJob
+      if (
+        job?.previewPriority !== 'avc' ||
+        usePlaybackStore.getState().isPlaying ||
+        !(event.target instanceof HTMLVideoElement) ||
+        !event.target.dataset.track
+      )
+        return
+      if (
+        event.type === 'seeked' &&
+        Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-track]')).some(
+          (video) => video.seeking,
+        )
+      )
+        return
+
+      clearTimeout(seekTimeout)
+      const seeking = event.type === 'seeking'
+      notifyPreviewActivity(seeking)
+      // 表示の切り替えで seeked が届かなくても、同じ解析を再開できるようにする。
+      if (seeking)
+        seekTimeout = window.setTimeout(() => {
+          if (activeJob === job && !usePlaybackStore.getState().isPlaying)
+            notifyPreviewActivity(false)
+        }, 3600)
+    }
+    document.addEventListener('seeking', onSeek, true)
+    document.addEventListener('seeked', onSeek, true)
     const unsubscribePlayback = usePlaybackStore.subscribe((state, previous) => {
       if (state.isPlaying !== previous.isPlaying || state.seekRevision !== previous.seekRevision) {
         notifyPreviewActivity(state.isPlaying)
@@ -432,6 +478,9 @@ export function useTimelineDiffLifecycle(): void {
       if (analysisSettledListener === scheduleAutoAnalysis) analysisSettledListener = null
       unsubscribeTimeline()
       unsubscribePlayback()
+      clearTimeout(seekTimeout)
+      document.removeEventListener('seeking', onSeek, true)
+      document.removeEventListener('seeked', onSeek, true)
       unsubscribeMedia()
       unsubscribeProject()
       unsubscribeSettings()

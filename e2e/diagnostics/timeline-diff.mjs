@@ -158,6 +158,7 @@ try {
       retained,
       referenceCount,
       overview,
+      thumbnails,
       hasAlpha,
       trace,
     }) => {
@@ -194,6 +195,7 @@ try {
         clipsB: [b],
         sources,
         colorThreshold: 0.1,
+        thumbnailAreaThreshold: thumbnails ? 0.02 : undefined,
         resolution,
       }
       const moduleUrl = new URL(workerPath, location.href)
@@ -263,6 +265,7 @@ try {
         let firstResultMs
         let firstTailHighlightMs
         let firstOverviewHighlight
+        let overviewThumbnails = 0
         const overviewSampleTimes = []
         const overviewHighlightTimes = []
         let priorityResultMs
@@ -281,6 +284,7 @@ try {
                 differenceRate: data.frame.differenceRate,
                 histogram: data.frame.histogram,
               })
+            overviewThumbnails += data.thumbnails?.entries.length ?? 0
             overviewSampleTimes.push(data.frame.sampleTime)
             if (data.frame.differenceRate >= 0.02) {
               overviewHighlightTimes.push(data.frame.sampleTime)
@@ -344,6 +348,7 @@ try {
               firstTailHighlightMs,
               firstOverviewHighlight,
               overviewSamples: overviewSampleTimes.length,
+              overviewThumbnails,
               overviewSampleTimes,
               overviewHighlightTimes,
               overviewMs: data.overviewMs,
@@ -391,6 +396,7 @@ try {
       })),
       referenceCount: reference?.length,
       overview: process.env.TIMELINE_DIFF_OVERVIEW !== '0',
+      thumbnails: process.env.TIMELINE_DIFF_THUMBNAILS === '1',
       hasAlpha,
       trace: Boolean(traceFile),
     },

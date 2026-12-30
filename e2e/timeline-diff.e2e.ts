@@ -88,18 +88,41 @@ test('inspects the exact overview sample without counting or navigating it as a 
     mountTimelineDiffProgressFixture()
     const store = useTimelineDiffStore.getState()
     store.beginAnalysis('overview', 'comparison')
-    for (const [index, differenceRate] of [
-      [300, 0.13],
-      [60, 0.01],
-    ]) {
-      store.receiveOverview('overview', index, {
-        startTime: index / 60,
-        endTime: (index + 1) / 60,
-        sampleTime: (index + 0.5) / 60,
-        status: 'compared',
-        differenceRate,
-      })
+    const swatch = async (color: string) => {
+      const canvas = new OffscreenCanvas(16, 9)
+      const context = canvas.getContext('2d')!
+      context.fillStyle = color
+      context.fillRect(0, 0, 16, 9)
+      return canvas.convertToBlob()
     }
+    const sampleTime = 5 + 1 / 120
+    store.receiveOverview(
+      'overview',
+      300,
+      {
+        startTime: 5,
+        endTime: 5 + 1 / 60,
+        sampleTime,
+        status: 'compared',
+        differenceRate: 0.13,
+      },
+      {
+        colorThreshold: store.colorThreshold,
+        entries: [
+          {
+            sampleTime,
+            images: [await swatch('red'), await swatch('blue'), await swatch('white')],
+          },
+        ],
+      },
+    )
+    store.receiveOverview('overview', 60, {
+      startTime: 1,
+      endTime: 1 + 1 / 60,
+      sampleTime: 1 + 1 / 120,
+      status: 'compared',
+      differenceRate: 0.01,
+    })
     usePlaybackStore.setState({ isPlaying: true })
   })
   const sampleTime = 5 + 1 / 120
@@ -113,6 +136,24 @@ test('inspects the exact overview sample without counting or navigating it as a 
   await menu.click()
   const item = page.getByRole('menuitem')
   await expect(item).toHaveCount(1)
+  await expect(item.getByRole('img')).toHaveCount(3)
+  const previews = await item.locator('img').evaluateAll(async (images: HTMLImageElement[]) => {
+    const canvas = new OffscreenCanvas(1, 1)
+    const context = canvas.getContext('2d')!
+    const colors = []
+    for (const image of images) {
+      await image.decode()
+      context.drawImage(image, 0, 0, 1, 1)
+      colors.push([image.alt, ...context.getImageData(0, 0, 1, 1).data])
+    }
+    return colors
+  })
+  expect(previews).toEqual([
+    ['A', 255, 0, 0, 255],
+    ['B', 0, 0, 255, 255],
+    ['Difference mask', 255, 255, 255, 255],
+  ])
+  expect((await readPlayback()).isPlaying).toBe(true)
   // 選択中に手前の候補が届いても、表示中の件数と行はそろったままにする。
   await page.evaluate(async () => {
     const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
@@ -133,6 +174,18 @@ test('inspects the exact overview sample without counting or navigating it as a 
   await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
   await expect(page.getByRole('group', { name: 'Analysis actions' })).toContainText('Scanned 0%')
   await expect(page.getByRole('group', { name: 'Analysis settings' })).toContainText('0 found')
+
+  // Pixel の変更でマスクが無効になっても時刻と面積で選べる。
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineDiffStore.getState().setColorThreshold(0.24)
+  })
+  await page.getByRole('button', { name: /Overview: 2 likely/ }).click()
+  await expect(item).toHaveCount(2)
+  await expect(item.last()).toContainText('13.00%')
+  await expect(item.last().getByRole('img')).toHaveCount(0)
+  await item.first().click()
+  expect(await readPlayback()).toEqual({ currentTime: 4 + 1 / 120, isPlaying: false })
 
   await page.evaluate(async () => {
     const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
@@ -198,6 +251,47 @@ async function sampleFrameDifferenceRates(
     return Number(match?.[1] ?? 0)
   })
 }
+
+test('continues a 4K AVC comparison automatically after playback takes priority', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const avc = await page.evaluate(
+    async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.64000a' })).supported,
+  )
+  test.skip(!avc, 'This Chromium build does not support H.264 decoding.')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'scale-uhd.mp4')
+  await uploadToTrack(page, 'Media B', 'scale-uhd.mp4')
+  const actions = page.getByRole('group', { name: 'Analysis actions' })
+  await expect(actions).toContainText('Complete')
+
+  // 4K 素材は同じ3フレーム。末尾を空白にして、長尺タイムラインでの再生を確かめる。
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+    useTimelineStore.getState().setDuration(60)
+    usePlaybackStore.getState().play()
+    startTimelineDiffAnalysis()
+  })
+  await expect(actions).toContainText('Preview priority')
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-track]')).some(
+      (video) => video.currentTime > 0.25,
+    ),
+  )
+  await page.getByRole('button', { name: 'Pause', exact: true }).first().click()
+  await expect(actions).toContainText('Complete')
+  const scores = await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    return useTimelineDiffStore
+      .getState()
+      .frames.filter((f) => f.status === 'compared')
+      .map((f) => f.differenceRate)
+  })
+  expect(scores).toEqual([0, 0, 0])
+})
 
 test('ProRes analysis preserves every interval when playback priority ends', async ({ page }) => {
   await page.route('**/prores.html', (route) =>

@@ -127,6 +127,75 @@ describe('timeline difference overview', () => {
     expect(points.slice(60, 68)).toEqual(expect.arrayContaining([146, 296]))
   })
 
+  it('keeps one-second changes between staggered AVC keys within reach of the overview', () => {
+    // 片側だけキーが0.5秒遅い。毎秒の最も安い点に寄せると点の間が1.5秒空く。
+    const left = video(Array.from({ length: 600 }, (_, i) => i % 10))
+    const right = video(Array.from({ length: 600 }, (_, i) => (i === 0 ? 0 : (i - 1) % 10)))
+    const times = Array.from({ length: 601 }, (_, i) => i / 2)
+    const points = selectTimelineDiffOverview(
+      [clip('a', 0, 300)],
+      [clip('b', 0, 300)],
+      new Map([
+        ['a', left],
+        ['b', right],
+      ]),
+      times,
+      'avc',
+      250,
+    ).map(({ index }) => times[index])
+    expect(points.length).toBeLessThanOrEqual(300)
+    for (let start = 0; start <= 299; start += 0.5) {
+      expect(points.some((time) => time >= start && time < start + 1)).toBe(true)
+    }
+    // 左の走査は125秒、右の走査は300秒で終わる。両端近くの変更を先に探す。
+    const first = points.slice(0, 12)
+    expect(first.some((time) => time >= 120 && time < 125)).toBe(true)
+    expect(first.some((time) => time >= 295)).toBe(true)
+  })
+
+  it('starts with off-grid shared keys without duplicating frames or exceeding 300 points', () => {
+    const source = video(Array.from({ length: 600 }, (_, i) => i % 5))
+    const times = Array.from({ length: 601 }, (_, i) => i / 2)
+    const samples = selectTimelineDiffOverview(
+      [clip('a', 0, 300)],
+      [clip('b', 0, 300)],
+      new Map([
+        ['a', source],
+        ['b', source],
+      ]),
+      times,
+      'avc',
+      305, // 両方とも 152.5 秒がキー。先頭基準の点も残す。
+    ).map(({ index }) => times[index])
+    expect(new Set(samples).size).toBe(300)
+    expect(samples).toHaveLength(300)
+    const keys = Array.from({ length: 120 }, (_, i) => 2.5 * i)
+    expect(samples.slice(0, keys.length).sort((a, b) => a - b)).toEqual(keys)
+    expect(samples).toContain(297)
+  })
+
+  it('uses the staggered split key as the origin for evenly spaced AVC reads', () => {
+    const left = video(Array.from({ length: 120 }, (_, i) => i % 10))
+    const right = video(Array.from({ length: 120 }, (_, i) => (i === 0 ? 0 : (i - 1) % 10)))
+    const times = Array.from({ length: 121 }, (_, i) => i / 2)
+    const points = selectTimelineDiffOverview(
+      [clip('a', 0, 60)],
+      [clip('b', 0, 60)],
+      new Map([
+        ['a', left],
+        ['b', right],
+      ]),
+      times,
+      'avc',
+      61,
+    ).map(({ index }) => times[index])
+    // B のキーは 0.5, 5.5, ...秒。最初の共通キーと各秒の後半を一度ずつ確認する。
+    expect(points[0]).toBe(0)
+    expect(points.slice(1).sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 60 }, (_, i) => i + 0.5),
+    )
+  })
+
   it('uses ProRes packet lengths for priority while still sampling equal-length frames', () => {
     const source = video(Array<number>(12).fill(0))
     const timing = source.frames.map(({ timestamp }) => timestamp)
@@ -147,6 +216,36 @@ describe('timeline difference overview', () => {
     ).map(({ index }) => timing[index])
     expect(points[0]).toBe(4)
     expect(points.slice(1).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 5])
+  })
+
+  it('samples both kinds of ProRes frame early when most changes have different packet sizes', () => {
+    const frames = video(Array<number>(24).fill(0))
+    const a = {
+      ...frames,
+      proResPacketSizes: new Map(frames.frames.map(({ timestamp }) => [timestamp, 100])),
+    }
+    const changed = new Set([0, 3, 6, 7, 9])
+    const b = {
+      ...frames,
+      proResPacketSizes: new Map(
+        frames.frames.map(({ timestamp }) => [timestamp, changed.has(timestamp) ? 120 : 100]),
+      ),
+    }
+    const times = Array.from({ length: 25 }, (_, i) => i / 2)
+    const points = selectTimelineDiffOverview(
+      [clip('a', 0, 12)],
+      [clip('b', 0, 12)],
+      new Map([
+        ['a', a],
+        ['b', b],
+      ]),
+      times,
+      'prores',
+    ).map(({ index }) => times[index])
+    // 最初の6点だけでもサイズが変わった4か所に加え、サイズが同じ2点の画素を確認できる。
+    expect(points.slice(0, 6).filter((t) => changed.has(t))).toHaveLength(4)
+    expect(points.slice(0, 2).some((t) => !changed.has(t))).toBe(true)
+    expect(points.sort((a, b) => a - b)).toEqual(Array.from({ length: 12 }, (_, i) => i))
   })
 
   it('omits windows with gaps or unsupported sources', () => {

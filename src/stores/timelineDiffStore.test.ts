@@ -294,7 +294,7 @@ it('keeps the actual peak thumbnail as parallel ranges join and releases masks a
       frames: [frame(1, 0, 5)],
       thumbnails: { colorThreshold: 0.1, entries: [late] },
     },
-    2,
+    3,
     1,
   )
   expect(cache().get(1.5)).toBe(late)
@@ -305,11 +305,17 @@ it('keeps the actual peak thumbnail as parallel ranges join and releases masks a
       frames: [frame(0, 8, 0)],
       thumbnails: { colorThreshold: 0.1, entries: [early] },
     },
-    2,
+    3,
   )
   expect([...cache().values()]).toEqual([early])
 
   store.setColorThreshold(0.3)
+  // 変更前の設定で作った画像が遅れて届いても、差分率だけは現在の設定で使える。
+  store.receiveOverview('peaks', 2, frame(2, 4, 3), {
+    colorThreshold: 0.1,
+    entries: [image(2.5)],
+  })
+  expect(useTimelineDiffStore.getState().overview[2].differenceRate).toBeCloseTo(0.3)
   expect(useTimelineDiffStore.getState().segments[0].maxDifferenceTime).toBe(1.5)
   expect(cache().size).toBe(0)
   store.receiveThumbnail('peak-input', 0.1, late)
@@ -326,4 +332,51 @@ it('keeps the actual peak thumbnail as parallel ranges join and releases masks a
   store.invalidate()
   store.receiveThumbnail('peak-input', 0.1, early)
   expect(cache().size).toBe(0)
+})
+
+it('shares the image limit with overview samples and keeps only inspected peaks on cancellation', () => {
+  const store = useTimelineDiffStore.getState()
+  store.setAreaThreshold(0.02)
+  store.setColorThreshold(0.1)
+  store.beginAnalysis('samples', 'preview-input')
+  const frame = (index: number) => ({
+    startTime: index,
+    endTime: index + 1,
+    sampleTime: index + 0.5,
+    status: 'compared' as const,
+    differenceRate: index === 300 ? 0.2 : 0.4,
+  })
+  const thumbnail = (index: number): TimelineDiffThumbnail => ({
+    sampleTime: index + 0.5,
+    images: [new Blob(), new Blob(), new Blob()],
+  })
+  const peak = thumbnail(0)
+  store.receiveFrames(
+    'samples',
+    { startIndex: 0, frames: [frame(0)], thumbnails: { colorThreshold: 0.1, entries: [peak] } },
+    301,
+  )
+  store.setDisplayedThumbnailTimes([peak.sampleTime])
+  for (let i = 1; i <= 300; i++) {
+    store.receiveOverview('samples', i, frame(i), { colorThreshold: 0.1, entries: [thumbnail(i)] })
+  }
+  const { thumbnails, completedFrames } = useTimelineDiffStore.getState()
+  expect(completedFrames).toBe(1)
+  expect(thumbnails.size).toBe(300)
+  expect(thumbnails.get(0.5)).toBe(peak)
+  expect(thumbnails.get(300.5)?.sampleTime).toBe(300.5)
+
+  // 本解析では二つの点が同一区間に入る。最大の点だけが確定一覧に残る。
+  store.receiveFrames('samples', { startIndex: 299, frames: [frame(299), frame(300)] }, 301)
+  const confirmed = useTimelineDiffStore.getState()
+  expect(confirmed.segments.at(-1)?.maxDifferenceTime).toBe(299.5)
+  expect(confirmed.thumbnails.has(300.5)).toBe(false)
+
+  store.requestCancellation('samples')
+  store.finishAnalysis('samples', 'partial', undefined, true)
+  const result = useTimelineDiffStore.getState()
+  expect(result.canResume).toBe(true)
+  expect([...result.thumbnails.keys()]).toEqual([0.5, 299.5])
+  store.setDisplayedThumbnailTimes([])
+  store.invalidate()
 })

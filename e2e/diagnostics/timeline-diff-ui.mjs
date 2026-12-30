@@ -151,8 +151,19 @@ try {
     })
     const drawImage = CanvasRenderingContext2D.prototype.drawImage
     CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
-      if (this.canvas.width === 80 && this.canvas.height === 45 && active.has(source)) {
-        drawn.set(this.canvas, source)
+      if (this.canvas.width === 80 && this.canvas.height === 45) {
+        if (typeof VideoFrame !== 'undefined' && source instanceof VideoFrame) {
+          // 順次取得ではシーク要求がない。描画したフレームの時刻を直接読む。
+          if (!sourceIds.has(this.canvas)) sourceIds.set(this.canvas, ++nextSourceId)
+          const sample = {
+            source: sourceIds.get(this.canvas),
+            requested: null,
+            actual: source.timestamp / 1e6,
+          }
+          active.set(source, sample)
+          state.thumbnails.push(sample)
+        }
+        if (active.has(source)) drawn.set(this.canvas, source)
       }
       return drawImage.call(this, source, ...args)
     }
@@ -164,7 +175,7 @@ try {
         const sample = active.get(source)
         if (sample) {
           sample.captured = performance.now()
-          sample.actual = source.currentTime
+          if (sample.requested !== null) sample.actual = source.currentTime
         }
       }
       return result
@@ -400,8 +411,8 @@ try {
       captured.some(
         ({ source, requested, actual }, i) =>
           source !== 1 + Math.floor(i / 60) ||
-          requested !== i % 60 ||
-          Math.abs(actual - requested) > 0.001,
+          (requested !== null && requested !== i % 60) ||
+          Math.abs(actual - (i % 60)) > 0.001,
       )
     )
       errors.push('Incomplete or incorrect filmstrip')

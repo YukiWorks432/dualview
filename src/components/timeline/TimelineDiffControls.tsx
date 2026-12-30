@@ -16,6 +16,7 @@ import {
   formatTimelineDiffEstimate,
   timelineDiffProgressLabel,
 } from '../../lib/media/timelineDiffProgress'
+import type { TimelineDiffThumbnail } from '../../lib/media/timelineDiffThumbnails'
 import { formatTime } from '../../lib/utils'
 import { useTimelineDiffStore, type TimelineDiffResolution } from '../../stores/timelineDiffStore'
 import { useTimelineStore } from '../../stores/timelineStore'
@@ -29,7 +30,7 @@ import {
 } from '../ui/dropdown-menu'
 import { Select } from '../ui/select'
 import { formatDifferenceRate } from './formatDifferenceRate'
-import { TimelineDiffList } from './TimelineDiffList'
+import { DifferenceThumbnails, TimelineDiffList } from './TimelineDiffList'
 
 function statusLabel(status: string): string {
   switch (status) {
@@ -74,6 +75,7 @@ export function TimelineDiffControls() {
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const setAreaThreshold = useTimelineDiffStore((state) => state.setAreaThreshold)
   const status = useTimelineDiffStore((state) => state.status)
+  const previewActive = useTimelineDiffStore((state) => state.previewPriorityUntil === Infinity)
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore(timelineDiffProgressLabel)
   const highlightCount = useTimelineDiffStore((state) => state.segments.length)
@@ -82,14 +84,21 @@ export function TimelineDiffControls() {
   const samples = Object.entries(overview)
   let likelyCount = 0
   let pendingSamples = 0
-  const pendingLikely: { time: number; rate: number }[] = []
+  const thumbnails = useTimelineDiffStore((state) => state.thumbnails)
+  const pendingLikely: OverviewItem[] = []
   for (const [index, frame] of samples) {
     const rate = frame.differenceRate ?? 0
     const likely = rate > 0 && rate >= areaThreshold
     if (likely) likelyCount++
     if (frameTable[Number(index)]) continue
     pendingSamples++
-    if (likely) pendingLikely.push({ time: frame.sampleTime, rate })
+    if (likely) {
+      pendingLikely.push({
+        time: frame.sampleTime,
+        rate,
+        thumbnail: thumbnails.get(frame.sampleTime),
+      })
+    }
   }
   const hasHighlights = highlightCount > 0
   const completed = useTimelineDiffStore((state) => state.completedFrames)
@@ -118,7 +127,7 @@ export function TimelineDiffControls() {
             A/B difference
           </span>
           <span className="text-text-muted" title={message ?? undefined}>
-            {statusLabel(status)}
+            {status === 'analyzing' && previewActive ? 'Preview priority' : statusLabel(status)}
           </span>
           {showScanSummary && (
             <span className="text-text-muted">
@@ -197,7 +206,9 @@ export function TimelineDiffControls() {
         className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
       >
         {showScanSummary && <span className="text-text-secondary">{highlightCount} found</span>}
-        {pendingSamples > 0 && <OverviewMenu samples={pendingLikely} total={pendingSamples} />}
+        {pendingSamples > 0 && (
+          <OverviewMenu key={colorThreshold} samples={pendingLikely} total={pendingSamples} />
+        )}
         {pendingSamples > 0 && likelyCount >= samples.length * 0.8 && (
           <span className="text-amber-300">Check alignment, color, and timing</span>
         )}
@@ -304,7 +315,13 @@ export function TimelineDiffControls() {
   )
 }
 
-function OverviewMenu(props: { samples: { time: number; rate: number }[]; total: number }) {
+interface OverviewItem {
+  time: number
+  rate: number
+  thumbnail?: TimelineDiffThumbnail
+}
+
+function OverviewMenu(props: { samples: OverviewItem[]; total: number }) {
   // 確定や新着によって、選ぼうとしている行が動かないようにする。
   const [snapshot, setSnapshot] = useState<typeof props | null>(null)
   const { samples, total } = snapshot ?? props
@@ -320,16 +337,19 @@ function OverviewMenu(props: { samples: { time: number; rate: number }[]; total:
       </DropdownMenuTrigger>
       <DropdownMenuContent
         aria-label="Likely differences in overview samples"
-        className="max-h-[min(20rem,var(--available-height))] overflow-y-auto overscroll-contain"
+        className="max-h-[min(28rem,var(--available-height))] overflow-y-auto overscroll-contain"
       >
-        {snapshot?.samples.map(({ time, rate }) => (
+        {snapshot?.samples.map(({ time, rate, thumbnail }) => (
           <DropdownMenuItem
             key={time}
-            className="justify-between gap-6 text-xs tabular-nums"
+            className="justify-between gap-3 text-xs tabular-nums"
             onClick={() => inspectTimelineDiff(time)}
           >
-            <span>{formatTime(time)}</span>
-            <span className="text-amber-300">{formatDifferenceRate(rate, 2)}</span>
+            <span className={thumbnail ? 'grid gap-0.5' : 'contents'}>
+              <span>{formatTime(time)}</span>
+              <span className="text-amber-300">{formatDifferenceRate(rate, 2)}</span>
+            </span>
+            {thumbnail && <DifferenceThumbnails thumbnail={thumbnail} compact />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

@@ -79,7 +79,11 @@ The timeline samples at one-second intervals, up to 60 thumbnails. Extraction co
 moves, trims, and view toggles. Matching media/settings reuse extracted frames; failed extraction falls
 back to ordinary thumbnails. Removing or replacing media discards pending extraction and cached results.
 
-Filmstrip extraction uses native browser video decoding. ProRes thumbnails therefore depend on native
+For 4K H.264 clips of at least 60 seconds, DualView reads thumbnails in time order
+to reduce interference with playback and seeking. If this is unsupported or stops working, it seeks
+to the remaining frames using the browser’s video element.
+
+ProRes thumbnails depend on native
 browser support, independently of the ProRes decoder used for the comparison preview.
 
 ## Find differences
@@ -91,9 +95,9 @@ timeline to run it again. Click the difference lane to seek, or use its previous
 highlighted intervals. Adjust thresholds and resolution as needed.
 
 For ProRes pairs eligible for parallel analysis, the overview and full scan start together.
-For eligible 3840×2160 H.264 pairs at least 60 seconds long, keyframes get a head start of up
+For eligible H.264 pairs at least 60 seconds long with matching dimensions (3840×2160 or 4096×2160), keyframes get a head start of up
 to one second. Sampling continues during the scan when the browser reports at least eight
-logical processors and supports accelerated drawing. In other cases, sampling stops when
+logical processors. In other cases, sampling stops when
 the scan starts. The overview covers up to 300 points and can miss even a one-second change.
 Wait for the full scan to finish before deciding that the videos match.
 
@@ -111,6 +115,10 @@ DualView reads ahead when possible during forward ProRes playback, frame steppin
 When a comparison includes ProRes, playback and seeking take priority over analysis. Analysis
 automatically returns to its usual pace when you stop interacting with the preview.
 
+At standard analysis resolution, a timeline of at least 60 seconds with one 4K H.264 clip on each
+track also shows `Preview priority` while playing or seeking. Analysis pauses during playback and
+resumes automatically when you stop.
+
 At standard resolution, DualView automatically compares up to two sections in parallel when each track
 has one unedited video with matching frame times and a duration of at least 10 seconds.
 Both videos must be H.264 or both must be ProRes.
@@ -125,8 +133,10 @@ until the scan reaches 1%. `found` counts the highlighted ranges.
 Gray marks at the top of the difference lane show sampled positions. Yellow marks show
 samples that meet the difference area threshold. Hover for the time and differing area or click
 a mark to pause at the sampled frame. `Overview` counts likely differences and sampled points
-still awaiting full comparison. Open it to pick a likely difference by time and area. The rows
-stay in place while the menu is open. Reopen it for new results. If most samples show
+still awaiting full comparison. Open it to pick a likely difference by time and area. When sampling
+continues during the scan, the menu can also show A, B, and mask thumbnails before you seek.
+If an image is unavailable, for example after a Pixel threshold change, the time and area remain
+visible. The rows stay in place while the menu is open. Reopen it for new results. If most samples show
 differences, check alignment, color, and timing.
 
 Overview samples do not count toward `Scanned` or `found` and are skipped by difference navigation.
@@ -134,7 +144,7 @@ As full comparison reaches each interval, its result replaces the overview mark.
 can find single-frame differences that the overview misses. Canceling analysis clears the overview.
 Hatching marks unscanned areas. Highlights stop at these gaps. Thin vertical lines mark worker
 positions. Once scanning reaches a steady pace, the estimate shows minutes for waits of two
-minutes or more and seconds for shorter waits. It is hidden while ProRes preview takes priority.
+minutes or more and seconds for shorter waits. It is hidden while the preview takes priority.
 On completion, the display shows elapsed time and the highlight count.
 
 `Cancel` keeps every finished interval, including those beyond unscanned areas. With one unedited

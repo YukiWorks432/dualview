@@ -81,7 +81,7 @@ export async function encodeTimelineDiffThumbnail(
       context.putImageData(image, 0, 0)
       return canvas.convertToBlob({ type: 'image/webp', quality: 0.75 })
     }
-    return { sampleTime, images: [await encode(a), await encode(b), await encode(mask)] }
+    return { sampleTime, images: await Promise.all([encode(a), encode(b), encode(mask)]) }
   } catch {
     // 画像の失敗で時刻や解析結果を無効にしない。
     return null

@@ -22,10 +22,23 @@ export function selectTimelineDiffOverview(
   metadata: ReadonlyMap<string, SourceMetadata>,
   times: readonly number[],
   background?: 'avc' | 'prores',
+  splitIndex = 0,
 ) {
   // 長尺でも全体に点を配り、探す窓を増やしすぎない。
   const windowSeconds = Math.max(1, (times.at(-1) ?? 0) / 300)
   const windows = new Map<number, OverviewCandidate>()
+  // 共通キーは別に調べる。分割点が片側だけのキーなら、そこを等間隔の点の一つにする。
+  const sharedSplit =
+    background === 'avc' &&
+    [clipsA[0], clipsB[0]].every(
+      (clip) => metadata.get(clip.mediaId)?.overviewDecodeCosts?.get(times[splitIndex]) === 0,
+    )
+  const origin = sharedSplit ? 0 : splitIndex
+  const step =
+    background === 'avc'
+      ? Math.max(1, Math.ceil((times.length - 1) / 300), Math.round(1 / (times[1] - times[0])))
+      : 1
+  const grid: OverviewCandidate[] = []
   for (let index = 0; index < times.length - 1; index++) {
     const sampleTime = times[index] + (times[index + 1] - times[index]) / 2
     const clipA = findActiveClip(clipsA, sampleTime)
@@ -44,7 +57,16 @@ export function selectTimelineDiffOverview(
     const cost = costA + costB
     const window = Math.floor(sampleTime / windowSeconds)
     const selected = windows.get(window)
-    if (!selected || selected.cost > cost) windows.set(window, { index, clipA, clipB, a, b, cost })
+    if (background === 'avc') {
+      const onGrid = (index - origin) % step === 0
+      const sharedKey = cost === 0 && !selected
+      if (!onGrid && !sharedKey) continue
+      const point = { index, clipA, clipB, a, b, cost }
+      if (sharedKey) windows.set(window, point)
+      if (onGrid) grid.push(point)
+    } else if (!selected || selected.cost > cost) {
+      windows.set(window, { index, clipA, clipB, a, b, cost })
+    }
   }
   // 同じコストなら前半だけに時間を使わないよう、離れた窓から読む。
   const spread: OverviewCandidate[] = []
@@ -77,26 +99,33 @@ export function selectTimelineDiffOverview(
       if (sizeA !== sizeB) changed.push(point)
       else same.push(point)
     }
-    // 片方だけを並べると序盤の「位置ずれ」の案内が偏るため、交互に読む。
+    // サイズ差のある点を優先しつつ、同じサイズの透過変更も序盤から確認する。
     const ordered: OverviewCandidate[] = []
-    for (let i = 0; i < Math.max(changed.length, same.length); i++) {
-      if (changed[i]) ordered.push(changed[i])
+    for (let i = 0; 2 * i < changed.length || i < same.length; i++) {
+      if (changed[2 * i]) ordered.push(changed[2 * i])
       if (same[i]) ordered.push(same[i])
+      if (changed[2 * i + 1]) ordered.push(changed[2 * i + 1])
     }
     return ordered
   }
   if (background === 'avc') {
-    const keys = spread.filter(({ cost }) => cost === 0)
-    // 各走査の末尾に近い GOP から着手し、同じキーからの復号は時刻順にまとめる。
+    // 片方のキーだけが挟まる場合も、必要な復号数が減ったら別のまとまりとして扱う。
     const runs: OverviewCandidate[][] = [[]]
-    for (const point of windows.values()) {
-      if (point.cost === 0) runs.push([])
-      else runs.at(-1)!.push(point)
+    let previous = 0
+    const keys = new Set(spread)
+    for (const point of grid) {
+      if (point.cost === 0 || point.cost < previous) runs.push([])
+      if (!keys.has(point)) runs.at(-1)!.push(point)
+      previous = point.cost
     }
-    const half = Math.ceil((times.length - 1) / 2)
+    // 本解析で後回しになる位置を、分割した各区間の長さに対する割合で比べる。
+    const count = times.length - 1
+    const split = splitIndex || Math.ceil(count / 2)
+    const progress = (point: OverviewCandidate) =>
+      point.index < split ? point.index / split : (point.index - split) / (count - split)
     const inter = runs.filter((run) => run.length)
-    inter.sort((a, b) => (b[0].index % half) - (a[0].index % half))
-    return keys.concat(inter.flat())
+    inter.sort((a, b) => progress(b[0]) - progress(a[0]))
+    return spread.concat(inter.flat()).slice(0, 300)
   }
   // 従来の最大48点を確保できる場合、残り時間でキー間の点も試す。
   const between = spread.findIndex((point) => point.cost > 0)
