@@ -360,6 +360,49 @@ describe('timeline difference tail delivery', () => {
     },
   )
 
+  it('counts the time already spent waiting when a paused AVC seek repeats', async () => {
+    vi.useFakeTimers()
+    const { tail, terminate } = startTail('avc')
+    let changed = false
+    const waiting = tail.wait(() => !changed)
+    await vi.advanceTimersByTimeAsync(4000)
+    tail.previewActivity(false)
+    changed = true
+    tail.notifyPriority()
+    expect(await waiting).toBe(false)
+    // 同じ位置を再指定しても、350 ms の猶予と残りの1秒だけ待つ。
+    const resumed = tail.wait()
+    await vi.advanceTimersByTimeAsync(1349)
+    expect(terminate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(terminate).toHaveBeenCalledOnce()
+    await resumed
+    expect(tail.failure).toBe('timeout')
+  })
+
+  it('excludes overlapping AVC seeks and their shared grace period just once', async () => {
+    vi.useFakeTimers()
+    const { tail, frame, committed, terminate } = startTail('avc')
+    const waiting = tail.wait()
+    await vi.advanceTimersByTimeAsync(4200)
+    frame(5)
+    await vi.advanceTimersByTimeAsync(3000)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(100)
+    tail.previewActivity(false, true)
+    await vi.advanceTimersByTimeAsync(3200)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(200)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(2349)
+    expect(terminate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(terminate).toHaveBeenCalledOnce()
+    await waiting
+    expect(tail.failure).toBe('timeout')
+    expect(committed).toEqual([5])
+  })
+
   it('starts a stall timeout only when the first worker needs the tail', async () => {
     vi.useFakeTimers()
     const { tail, frame, committed, terminate } = startTail()

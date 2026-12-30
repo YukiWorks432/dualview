@@ -18,6 +18,7 @@ import {
 import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
 import { selectTimelineDiffOverview, timelineDiffOverviewBudgetMs } from './timelineDiffOverview'
 import {
+  TIMELINE_DIFF_PREVIEW_GRACE_MS,
   planTimelineDiff,
   findTimelineDiffPriorityRange,
   matchesResumePoint,
@@ -43,7 +44,7 @@ type WorkerRequest =
   | { type: 'analyze'; jobId: string; input: TimelineDiffRequest; resume?: ResumePoint }
   | TailRequest
   | TimelineDiffThumbnailRequest
-  | { type: 'previewActivity'; jobId: string; playing: boolean }
+  | { type: 'previewActivity'; jobId: string; playing: boolean; seeking?: boolean }
   | { type: 'priority'; jobId: string; priority: TimelineDiffPriority }
   | { type: 'cancel'; jobId: string }
 
@@ -96,15 +97,16 @@ let playing = false
 let previewUntil = 0
 let priority: TimelineDiffPriority | undefined
 let notifyPriority: (() => void) | undefined
-let forwardPreview: ((playing: boolean) => void) | undefined
+let forwardPreview: ((playing: boolean, seeking: boolean) => void) | undefined
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   const message = event.data
   if (message.type === 'previewActivity') {
     if (!jobs.has(message.jobId)) return
-    playing = message.playing
-    previewUntil = performance.now() + 350
-    forwardPreview?.(playing)
+    const seeking = message.seeking === true
+    playing = message.playing || seeking
+    previewUntil = performance.now() + TIMELINE_DIFF_PREVIEW_GRACE_MS
+    forwardPreview?.(message.playing, seeking)
     return
   }
   if (message.type === 'cancel') {
@@ -1164,7 +1166,8 @@ async function analyze(
         index: firstIndex,
       }
     }
-    forwardPreview = (active) => tails.forEach((tail) => tail.previewActivity(active))
+    forwardPreview = (active, seeking) =>
+      tails.forEach((tail) => tail.previewActivity(active, seeking))
 
     function launchTail(startIndex: number, endIndex: number, part: number, verifyKeyAt?: number) {
       tails.push(

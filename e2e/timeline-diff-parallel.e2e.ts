@@ -95,6 +95,7 @@ test('compares the frames across an AVC split exactly once, including after work
           colorThreshold: 0.1,
           resolution: 'standard',
           parallel: !serial,
+          previewPriority: mode === 'priority-timeout' ? 'avc' : undefined,
           overview: mode === 'overview-timeout' || mode === 'overview-failure',
           readbackBatchSize: serial ? 1 : 8,
           diagnosticThreeWay: mode === 'three-way' || mode === 'third-failure',
@@ -250,11 +251,11 @@ test('compares the frames across an AVC split exactly once, including after work
         let finished: Extract<TimelineDiffWorkerResponse, { type: 'finished' }> | undefined
         const seeking =
           mode === 'priority-timeout'
-            ? setInterval(
-                () =>
-                  worker.postMessage({ type: 'priority', jobId: 'test', priority: { time: 0 } }),
-                100,
-              )
+            ? setInterval(() => {
+                // 停止中に確定済みの同じ位置を選び直しても、無応答なら親が引き取る。
+                worker.postMessage({ type: 'previewActivity', jobId: 'test', playing: false })
+                worker.postMessage({ type: 'priority', jobId: 'test', priority: { time: 0 } })
+              }, 1200)
             : undefined
         try {
           await new Promise<void>((resolve, reject) => {

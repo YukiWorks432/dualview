@@ -2,6 +2,9 @@ import type { MediaType, TimelineClip } from '../../types'
 import type { FrameTiming, TimelineDiffFrameInterval, TimelineDiffFrameScore } from './timelineDiff'
 import type { TimelineDiffThumbnail } from './timelineDiffThumbnails'
 
+export const TIMELINE_DIFF_PREVIEW_GRACE_MS = 350
+const TAIL_TIMEOUT_MS = 5000
+
 export interface TimelineDiffSource {
   id: string
   type: MediaType
@@ -284,7 +287,8 @@ export function startTimelineDiffTail(
   let closed = false
   let received = request.startIndex
   let wake: (() => void) | undefined
-  let deadline: number | undefined
+  let timeoutMs = TAIL_TIMEOUT_MS
+  let waitingSince: number | undefined
   let previewPaused = false
   let failure: string | undefined
   let profile: TimelineDiffProfile[] | undefined
@@ -302,8 +306,15 @@ export function startTimelineDiffTail(
     stop()
   }
 
+  function resetTimeout() {
+    timeoutMs = TAIL_TIMEOUT_MS
+    waitingSince = undefined
+  }
+
   function cancel() {
     worker.postMessage({ type: 'cancel', jobId: request.jobId })
+    previewPaused = false
+    resetTimeout()
     wake?.()
   }
 
@@ -334,7 +345,7 @@ export function startTimelineDiffTail(
     }
     onFrames(data.range)
     received += frames.length
-    if (deadline !== undefined) deadline = performance.now() + 5000
+    if (frames.length) resetTimeout()
     wake?.()
   }
   worker.onerror = (event) => {
@@ -357,21 +368,25 @@ export function startTimelineDiffTail(
     notifyPriority() {
       wake?.()
     },
-    previewActivity(playing: boolean) {
+    previewActivity(playing: boolean, seeking = false) {
       if (closed) return
-      worker.postMessage({ type: 'previewActivity', jobId: request.jobId, playing })
-      // 4K AVC の再生中は子も復号を止める。停止後または中止後に改めて応答を待つ。
+      worker.postMessage({ type: 'previewActivity', jobId: request.jobId, playing, seeking })
       if (request.input.previewPriority === 'avc' && !signal.aborted) {
-        previewPaused = playing
-        deadline = undefined
+        // 再生停止後は改めて待つ。シークでは子が復号できた時間を引き継ぐ。
+        if (playing) resetTimeout()
+        else if (waitingSince !== undefined) {
+          const now = performance.now()
+          if (!previewPaused) timeoutMs -= Math.max(0, now - waitingSince)
+          waitingSince = now + TIMELINE_DIFF_PREVIEW_GRACE_MS
+        }
+        previewPaused = playing || seeking
         wake?.()
       }
     },
     async wait(shouldWait = () => true) {
       while (!closed && shouldWait()) {
         const now = performance.now()
-        const remaining =
-          previewPaused && !signal.aborted ? Infinity : (deadline ??= now + 5000) - now
+        const remaining = previewPaused ? Infinity : (waitingSince ??= now) + timeoutMs - now
         if (remaining <= 0) {
           fail('timeout')
           break

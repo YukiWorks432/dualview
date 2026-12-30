@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
 
-import type {
-  TimelineDiffPriority,
-  TimelineDiffRequest,
-  TimelineDiffSource,
-  TimelineDiffWorkerResponse,
+import {
+  TIMELINE_DIFF_PREVIEW_GRACE_MS,
+  type TimelineDiffPriority,
+  type TimelineDiffRequest,
+  type TimelineDiffSource,
+  type TimelineDiffWorkerResponse,
 } from '../lib/media/timelineDiffParallel'
 import type {
   TimelineDiffThumbnailRequest,
@@ -28,14 +29,20 @@ interface ActiveJob {
   previewPriority: TimelineDiffRequest['previewPriority']
 }
 
-function notifyPreviewActivity(playing: boolean) {
+function notifyPreviewActivity(playing: boolean, seeking = false) {
   if (!activeJob?.previewPriority) return
   if (useTimelineDiffStore.getState().jobId === activeJob.jobId) {
     useTimelineDiffStore.setState({
-      previewPriorityUntil: playing ? Infinity : performance.now() + 350,
+      previewPriorityUntil:
+        playing || seeking ? Infinity : performance.now() + TIMELINE_DIFF_PREVIEW_GRACE_MS,
     })
   }
-  activeJob.worker.postMessage({ type: 'previewActivity', jobId: activeJob.jobId, playing })
+  activeJob.worker.postMessage({
+    type: 'previewActivity',
+    jobId: activeJob.jobId,
+    playing,
+    seeking,
+  })
 }
 
 let activeJob: ActiveJob | null = null
@@ -428,7 +435,7 @@ export function useTimelineDiffLifecycle(): void {
 
       clearTimeout(seekTimeout)
       const seeking = event.type === 'seeking'
-      notifyPreviewActivity(seeking)
+      notifyPreviewActivity(false, seeking)
       // 表示の切り替えで seeked が届かなくても、同じ解析を再開できるようにする。
       if (seeking)
         seekTimeout = window.setTimeout(() => {
