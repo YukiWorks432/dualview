@@ -294,9 +294,7 @@ async function sampleFrameDifferenceRates(
   })
 }
 
-test('continues a 4K AVC comparison automatically after playback takes priority', async ({
-  page,
-}) => {
+async function openUhdAvcPair(page: import('@playwright/test').Page) {
   await page.goto('/')
   const avc = await page.evaluate(
     async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.64000a' })).supported,
@@ -307,6 +305,54 @@ test('continues a 4K AVC comparison automatically after playback takes priority'
   await uploadToTrack(page, 'Media B', 'scale-uhd.mp4')
   const actions = page.getByRole('group', { name: 'Analysis actions' })
   await expect(actions).toContainText('Complete')
+  return actions
+}
+
+for (const release of ['both videos finish seeking', 'the original seek deadline expires']) {
+  test(`keeps 4K AVC preview priority across repeated seeks until ${release}`, async ({ page }) => {
+    await page.clock.install()
+    const actions = await openUhdAvcPair(page)
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 60_000)))
+    const previews = page.locator('video[data-track]')
+    await expect(previews).toHaveCount(2)
+    await page.evaluate(async () => {
+      const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+      const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+      useTimelineStore.getState().setDuration(60)
+      startTimelineDiffAnalysis()
+      // 両方の動画がシーク中なら、位置を再指定しても新しい seeking は届かない。
+      for (const video of document.querySelectorAll('video[data-track]')) {
+        Object.defineProperty(video, 'seeking', { configurable: true, value: true })
+        video.dispatchEvent(new Event('seeking'))
+      }
+    })
+    await page.clock.fastForward(2400)
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      usePlaybackStore.getState().seek(0)
+    })
+    await page.clock.fastForward(600)
+    expect(await actions.textContent()).toContain('Preview priority')
+
+    if (release === 'both videos finish seeking') {
+      for (const index of [0, 1]) {
+        await previews.nth(index).evaluate((video) => {
+          Reflect.deleteProperty(video, 'seeking')
+          video.dispatchEvent(new Event('seeked'))
+        })
+        if (index === 0) expect(await actions.textContent()).toContain('Preview priority')
+      }
+    } else {
+      await page.clock.fastForward(600)
+    }
+    await expect(actions).toContainText('Complete')
+  })
+}
+
+test('continues a 4K AVC comparison automatically after playback takes priority', async ({
+  page,
+}) => {
+  const actions = await openUhdAvcPair(page)
 
   // 4K 素材は同じ3フレーム。末尾を空白にして、長尺タイムラインでの再生を確かめる。
   await page.evaluate(async () => {

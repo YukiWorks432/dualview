@@ -27,10 +27,13 @@ interface ActiveJob {
   worker: Worker
   jobId: string
   previewPriority: TimelineDiffRequest['previewPriority']
+  seeking: boolean
 }
 
-function notifyPreviewActivity(playing: boolean, seeking = false) {
+function notifyPreviewActivity(playing: boolean) {
   if (!activeJob?.previewPriority) return
+  // 再指定は動画側で保留されることがある。実際のシークの終了と区別する。
+  const seeking = !playing && activeJob.seeking
   if (useTimelineDiffStore.getState().jobId === activeJob.jobId) {
     useTimelineDiffStore.setState({
       previewPriorityUntil:
@@ -242,7 +245,7 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     return
   }
 
-  activeJob = { worker, jobId, previewPriority: snapshot.input.previewPriority }
+  activeJob = { worker, jobId, previewPriority: snapshot.input.previewPriority, seeking: false }
   worker.addEventListener('message', (event: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (activeJob?.worker !== worker || event.data.jobId !== jobId) return
 
@@ -420,7 +423,6 @@ export function useTimelineDiffLifecycle(): void {
       const job = activeJob
       if (
         job?.previewPriority !== 'avc' ||
-        usePlaybackStore.getState().isPlaying ||
         !(event.target instanceof HTMLVideoElement) ||
         !event.target.dataset.track
       )
@@ -434,11 +436,12 @@ export function useTimelineDiffLifecycle(): void {
         return
 
       clearTimeout(seekTimeout)
-      const seeking = event.type === 'seeking'
-      notifyPreviewActivity(false, seeking)
+      job.seeking = event.type === 'seeking'
+      if (!usePlaybackStore.getState().isPlaying) notifyPreviewActivity(false)
       // 表示の切り替えで seeked が届かなくても、同じ解析を再開できるようにする。
-      if (seeking)
+      if (job.seeking)
         seekTimeout = window.setTimeout(() => {
+          job.seeking = false
           if (activeJob === job && !usePlaybackStore.getState().isPlaying)
             notifyPreviewActivity(false)
         }, 3600)
