@@ -16,6 +16,39 @@ export function timelineDiffOverviewBudgetMs(duration: number) {
   return duration >= 60 ? 1000 : Math.max(120, duration * 10)
 }
 
+export function createAvcOverviewControl(totalFrames: number, scanStart: number) {
+  let measuredAt = scanStart
+  let measuredFrames = 0
+  let fps = 0
+  let fast = false
+
+  return {
+    resume(now: number, confirmed: number) {
+      measuredAt = Math.max(now, scanStart)
+      measuredFrames = confirmed
+      fps = 0
+      fast = false
+    },
+    mode(now: number, confirmed: number, cost: number) {
+      if (now < scanStart) return 'auto'
+      // 確定結果はまとめて届く。1回の通知や短い停止では復号方法を変えない。
+      const elapsed = now - measuredAt
+      if (elapsed >= 2000) {
+        fps = ((confirmed - measuredFrames) * 1000) / elapsed
+        measuredAt = now
+        measuredFrames = confirmed
+      }
+      // 等間隔の点に共通キーが交じっても、そこだけのために復号器を作り直さない。
+      if (cost > 0) {
+        if (totalFrames - confirmed <= fps * 25) return 'stop'
+        // 4K60の実測に基づき、速度が境目を行き来する間は現在の設定を保つ。
+        fast = fps >= (fast ? 96 : 120)
+      }
+      return fast ? 'auto' : 'software'
+    },
+  }
+}
+
 export function selectTimelineDiffOverview(
   clipsA: readonly TimelineClip[],
   clipsB: readonly TimelineClip[],

@@ -96,9 +96,10 @@ highlighted intervals. Adjust thresholds and resolution as needed.
 
 For ProRes pairs eligible for parallel analysis, the overview and full scan start together.
 For eligible H.264 pairs at least 60 seconds long with matching dimensions (3840×2160 or 4096×2160), keyframes get a head start of up
-to one second. Sampling continues during the scan when the browser reports at least eight
-logical processors. In other cases, sampling stops when
-the scan starts. The overview covers up to 300 points and can miss even a one-second change.
+to one second. If the browser reports at least eight logical processors, DualView adjusts sampling
+between keyframes based on the speed of the full scan. As the scan nears completion, sampling
+stops and the scan continues through every frame. In other cases, sampling stops when the scan
+starts. The overview covers up to 300 points and can miss even a one-second change.
 Wait for the full scan to finish before deciding that the videos match.
 
 Open the Differences list to see each highlighted interval's start, duration, peak difference,

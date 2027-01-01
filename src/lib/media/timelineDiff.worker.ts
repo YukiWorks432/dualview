@@ -16,7 +16,11 @@ import {
   type FrameRequest,
 } from './timelineDiffFrameReader'
 import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
-import { selectTimelineDiffOverview, timelineDiffOverviewBudgetMs } from './timelineDiffOverview'
+import {
+  createAvcOverviewControl,
+  selectTimelineDiffOverview,
+  timelineDiffOverviewBudgetMs,
+} from './timelineDiffOverview'
 import {
   TIMELINE_DIFF_PREVIEW_GRACE_MS,
   planTimelineDiff,
@@ -937,11 +941,14 @@ async function analyze(
         background,
         splitIndex,
       )
+      const avc =
+        background === 'avc' ? createAvcOverviewControl(totalFrames, started + budget) : null
       let software = false
-      for (const [position, { index, clipA, clipB, a, b }] of candidates.entries()) {
+      for (const [position, { index, clipA, clipB, a, b, cost }] of candidates.entries()) {
         while (background && !limit.aborted && (playing || performance.now() < previewUntil)) {
           dispose()
           await new Promise<void>((resolve) => setTimeout(resolve, 80))
+          avc?.resume(performance.now(), processedFrames + tailFrames)
         }
         if (shouldStop()) break
         if (
@@ -950,10 +957,14 @@ async function analyze(
           candidates.slice(position).every((point) => finished[point.index])
         )
           break
-        // 本解析の開始後は、そのデコーダーと競合しにくい経路を概観だけに指定する。
-        if (background === 'avc' && !software && performance.now() - started >= budget) {
-          dispose()
-          software = true
+        if (avc) {
+          const mode = avc.mode(performance.now(), processedFrames + tailFrames, cost)
+          if (mode === 'stop') break
+          const preferSoftware = mode === 'software'
+          if (software !== preferSoftware) {
+            dispose()
+            software = preferSoftware
+          }
         }
         if (pair?.clipA !== clipA || pair.clipB !== clipB) {
           dispose()

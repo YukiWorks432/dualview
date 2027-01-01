@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { collectTimelineDiffEventTimes } from './timelineDiff'
-import { selectTimelineDiffOverview, timelineDiffOverviewBudgetMs } from './timelineDiffOverview'
+import {
+  createAvcOverviewControl,
+  selectTimelineDiffOverview,
+  timelineDiffOverviewBudgetMs,
+} from './timelineDiffOverview'
 import type { SourceMetadata } from './timelineDiffParallel'
 
 function clip(mediaId: string, startTime = 0, endTime = 6) {
@@ -49,6 +53,43 @@ function selectedTimes(a: SourceMetadata, b: SourceMetadata, clipB = clip('b'), 
 }
 
 const a = video([0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3])
+
+describe('4K H.264 overview load', () => {
+  it('keeps the head start and allows automatic decoding between keys once the scan is fast', () => {
+    const control = createAvcOverviewControl(18000, 1000)
+    expect(control.mode(800, 0, 0)).toBe('auto')
+    expect(control.mode(1500, 200, 60)).toBe('software')
+    expect(control.mode(3000, 460, 0)).toBe('software')
+    expect(control.mode(3200, 470, 60)).toBe('auto')
+    expect(control.mode(3400, 490, 0)).toBe('auto')
+  })
+
+  it('responds to a sustained slowdown without switching back and forth at intermediate speeds', () => {
+    const control = createAvcOverviewControl(18000, 0)
+    expect(control.mode(2000, 440, 60)).toBe('auto')
+    // Both intervals at 108 fps keep the previous setting.
+    expect(control.mode(4000, 656, 60)).toBe('auto')
+    expect(control.mode(6000, 806, 60)).toBe('software')
+    expect(control.mode(8000, 1022, 60)).toBe('software')
+    expect(control.mode(10000, 1500, 60)).toBe('auto')
+  })
+
+  it('yields to a nearly finished scan but keeps looking if the same frames will take longer', () => {
+    const fast = createAvcOverviewControl(18000, 0)
+    const slow = createAvcOverviewControl(18000, 0)
+    expect(fast.mode(60000, 15000, 0)).toBe('software')
+    expect(fast.mode(60100, 15000, 60)).toBe('stop')
+    expect(slow.mode(200000, 15000, 60)).toBe('software')
+  })
+
+  it('measures fresh progress after playback instead of counting the pause or reusing the old rate', () => {
+    const control = createAvcOverviewControl(18000, 0)
+    expect(control.mode(4000, 1000, 60)).toBe('auto')
+    control.resume(64000, 1000)
+    expect(control.mode(64200, 1020, 60)).toBe('software')
+    expect(control.mode(66000, 1420, 60)).toBe('auto')
+  })
+})
 
 describe('timeline difference overview', () => {
   it('preserves short clip budgets and allows a full second starting at one minute', () => {
