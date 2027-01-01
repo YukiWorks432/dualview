@@ -98,7 +98,7 @@ export function extractFilmstrip(
   }
   extractions.set(key, entry)
   entry.promise = queueExtraction(controller.signal, () =>
-    performExtraction(mediaId, videoUrl, duration, cfg, controller.signal),
+    performExtraction(mediaId, videoUrl, duration, cfg, controller.signal, file),
   )
     .catch((error) => {
       console.warn('Failed to extract filmstrip:', error)
@@ -152,6 +152,7 @@ async function performExtraction(
   duration: number,
   config: Required<FilmstripConfig>,
   signal: AbortSignal,
+  file?: File,
 ): Promise<FilmstripData | null> {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -164,6 +165,7 @@ async function performExtraction(
     video.muted = true
 
     const frames: FilmstripFrame[] = []
+    let input: import('mediabunny').Input | null = null
     let currentFrame = 0
     let isResolved = false
     let idleId: number | null = null
@@ -173,6 +175,7 @@ async function performExtraction(
 
     // Cleanup function to properly release resources
     const cleanup = () => {
+      input?.dispose()
       video.removeEventListener('loadedmetadata', handleLoadedMetadata)
       video.removeEventListener('seeked', handleSeeked)
       video.removeEventListener('error', handleError)
@@ -284,7 +287,53 @@ async function performExtraction(
       }
     }
 
-    const handleLoadedMetadata = () => {
+    // 4K AVC を1枚ずつシークすると、再生用デコーダーが長時間待たされる。
+    // 抽出時刻をまとめて渡し、途中までしか取れなければ残りを動画要素で取得する。
+    const readInOrder = async (source: File) => {
+      const { Input, ALL_FORMATS, BlobSource, VideoSampleSink } = await import('mediabunny')
+      if (isResolved) return
+      input = new Input({ formats: ALL_FORMATS, source: new BlobSource(source) })
+      const track = await input.getPrimaryVideoTrack()
+      if (!track || (await track.getCodec()) !== 'avc' || isResolved) return
+      const sink = new VideoSampleSink(track, { hardwareAcceleration: 'prefer-software' })
+      const canvas = document.createElement('canvas')
+      canvas.width = config.thumbnailWidth
+      canvas.height = config.thumbnailHeight
+      const context = canvas.getContext('2d')
+      if (!context) return
+      for await (const frame of sink.samplesAtTimestamps(frameTimes)) {
+        if (!frame) break
+        try {
+          if (isResolved) break
+          frame.draw(context, 0, 0, canvas.width, canvas.height)
+          frames.push({
+            time: frameTimes[currentFrame],
+            dataUrl: canvas.toDataURL('image/jpeg', 0.6),
+          })
+          currentFrame++
+        } finally {
+          frame.close()
+        }
+      }
+    }
+
+    const handleLoadedMetadata = async () => {
+      if (
+        file &&
+        duration >= 60 &&
+        video.videoHeight === 2160 &&
+        (video.videoWidth === 3840 || video.videoWidth === 4096) &&
+        typeof VideoDecoder !== 'undefined'
+      ) {
+        try {
+          await readInOrder(file)
+        } catch {
+          // 抽出方法を切り替えても取得済み画像と30秒の制限時間を引き継ぐ。
+        }
+        if (isResolved) return
+        input?.dispose()
+        input = null
+      }
       video.addEventListener('seeked', handleSeeked)
       captureFrame()
     }

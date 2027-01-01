@@ -16,8 +16,13 @@ import {
   type FrameRequest,
 } from './timelineDiffFrameReader'
 import { calculateTimelineDiffHistogram } from './timelineDiffHistogram'
-import { selectTimelineDiffOverview, timelineDiffOverviewBudgetMs } from './timelineDiffOverview'
 import {
+  createAvcOverviewControl,
+  selectTimelineDiffOverview,
+  timelineDiffOverviewBudgetMs,
+} from './timelineDiffOverview'
+import {
+  TIMELINE_DIFF_PREVIEW_GRACE_MS,
   planTimelineDiff,
   findTimelineDiffPriorityRange,
   matchesResumePoint,
@@ -25,6 +30,7 @@ import {
   startTimelineDiffTail,
   type SourceMetadata,
   type TailRequest,
+  type TimelineDiffRange,
   type TimelineDiffRequest,
   type TimelineDiffSource,
   type TimelineDiffWorkerResponse,
@@ -42,7 +48,7 @@ type WorkerRequest =
   | { type: 'analyze'; jobId: string; input: TimelineDiffRequest; resume?: ResumePoint }
   | TailRequest
   | TimelineDiffThumbnailRequest
-  | { type: 'previewActivity'; jobId: string; playing: boolean }
+  | { type: 'previewActivity'; jobId: string; playing: boolean; seeking?: boolean }
   | { type: 'priority'; jobId: string; priority: TimelineDiffPriority }
   | { type: 'cancel'; jobId: string }
 
@@ -95,13 +101,16 @@ let playing = false
 let previewUntil = 0
 let priority: TimelineDiffPriority | undefined
 let notifyPriority: (() => void) | undefined
+let forwardPreview: ((playing: boolean, seeking: boolean) => void) | undefined
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   const message = event.data
   if (message.type === 'previewActivity') {
     if (!jobs.has(message.jobId)) return
-    playing = message.playing
-    previewUntil = performance.now() + 350
+    const seeking = message.seeking === true
+    playing = message.playing || seeking
+    previewUntil = performance.now() + TIMELINE_DIFF_PREVIEW_GRACE_MS
+    forwardPreview?.(message.playing, seeking)
     return
   }
   if (message.type === 'cancel') {
@@ -214,15 +223,20 @@ async function readSourceMetadata(
         if (isSupportedHevcScaleDepth(config?.description)) scaleFormat = 'uhd-hevc'
       }
     }
-    const avcKeyTimes =
-      collectKeys && !source.hasAlpha && codec === 'avc' ? new Set<number>() : undefined
+    const parallelKeys: SourceMetadata['parallelKeys'] =
+      collectKeys && ((codec === 'avc' && !source.hasAlpha) || codec === 'prores')
+        ? { codec, times: new Set() }
+        : undefined
     const overviewDecodeCosts = collectOverview ? new Map<number, number>() : undefined
+    const proResPacketSizes =
+      collectOverview && parallelKeys?.codec === 'prores' ? new Map<number, number>() : undefined
     let decodeCost = Infinity
 
     for await (const packet of packetSink.packets(undefined, undefined, { metadataOnly: true })) {
       assertNotCancelled(jobId)
       hasDeltaFrames ||= packet.type === 'delta'
-      if (packet.type === 'key') avcKeyTimes?.add(packet.timestamp)
+      if (packet.type === 'key') parallelKeys?.times.add(packet.timestamp)
+      proResPacketSizes?.set(packet.timestamp, packet.byteLength)
       if (overviewDecodeCosts) {
         decodeCost = packet.type === 'key' ? 0 : decodeCost + 1
         if (Number.isFinite(decodeCost)) overviewDecodeCosts.set(packet.timestamp, decodeCost)
@@ -232,7 +246,8 @@ async function readSourceMetadata(
 
     packets.sort((a, b) => a.timestamp - b.timestamp)
     return {
-      avcKeyTimes,
+      parallelKeys: codec === 'prores' && hasDeltaFrames ? undefined : parallelKeys,
+      proResPacketSizes,
       scaleFormat,
       overviewDecodeCosts,
       frames: normalizeFrameTimings(packets, trackEnd),
@@ -350,7 +365,7 @@ async function createPairWorkspace(
   request: TimelineDiffRequest,
   aligned: boolean,
   profile?: TimelineDiffProfile,
-  overview?: { limit: AbortSignal; a: number[]; b: number[] },
+  overview?: { limit: AbortSignal; a: number[]; b: number[]; software: boolean },
 ): Promise<PairWorkspace> {
   const overviewLimit = overview?.limit
   const size = getComparisonSize(metadataA, metadataB, request.resolution)
@@ -410,6 +425,7 @@ async function createPairWorkspace(
           profile,
           Boolean(packedReadback),
           batched,
+          overview?.software,
         )
       : null
     const packed = scale?.packed ?? null
@@ -700,6 +716,8 @@ async function analyze(
   const resume = message.type === 'analyze' ? message.resume : undefined
   const useOverview = message.type === 'analyze' && !resume && request.overview !== false
   let overviewMs: number | undefined
+  let backgroundOverview: Promise<number | undefined> | undefined
+  const stopOverview = new AbortController()
   let resumable = !!resume
   let tailFrames = 0
   let priorityStartIndex: number | undefined
@@ -707,6 +725,7 @@ async function analyze(
   let fallback: { reason: string; index: number } | undefined
   let processedFrames = 0
   let totalFrames = 0
+  let finished: Uint8Array
   let eventTimes: number[] = []
   let batch: TimelineDiffFrameScore[] = []
   let lastProgressAt = Date.now()
@@ -812,6 +831,7 @@ async function analyze(
     if (index !== batchStart + batch.length) await flushProgress()
     if (batch.length === 0) batchStart = index
     batch.push(score)
+    finished[index] = 1
     processedFrames++
   }
 
@@ -886,14 +906,24 @@ async function analyze(
     await Promise.allSettled([a.pixels.close(), b.pixels.close()])
   }
 
-  async function runOverview(metadata: Map<string, SourceMetadata>, aligned: boolean) {
+  async function runOverview(
+    metadata: Map<string, SourceMetadata>,
+    aligned: boolean,
+    background?: 'avc' | 'prores',
+    splitIndex = 0,
+  ) {
     const started = performance.now()
     const budget = timelineDiffOverviewBudgetMs(request.duration)
-    const limit = AbortSignal.any([signal, AbortSignal.timeout(budget)])
+    const limit = AbortSignal.any([
+      signal,
+      background ? stopOverview.signal : AbortSignal.timeout(budget),
+    ])
     let pair: PairWorkspace | null = null
     const shouldStop = () => {
       const now = performance.now()
-      return limit.aborted || now - started >= budget || playing || now < previewUntil
+      return (
+        limit.aborted || (!background && (now - started >= budget || playing || now < previewUntil))
+      )
     }
     const dispose = () => {
       if (!pair) return
@@ -908,13 +938,38 @@ async function analyze(
         request.clipsB,
         metadata,
         eventTimes,
+        background,
+        splitIndex,
       )
-      for (const [position, { index, clipA, clipB, a, b }] of candidates.entries()) {
+      const avc =
+        background === 'avc' ? createAvcOverviewControl(totalFrames, started + budget) : null
+      let software = false
+      for (const [position, { index, clipA, clipB, a, b, cost }] of candidates.entries()) {
+        while (background && !limit.aborted && (playing || performance.now() < previewUntil)) {
+          dispose()
+          await new Promise<void>((resolve) => setTimeout(resolve, 80))
+          avc?.resume(performance.now(), processedFrames + tailFrames)
+        }
         if (shouldStop()) break
+        if (
+          background &&
+          finished[index] &&
+          candidates.slice(position).every((point) => finished[point.index])
+        )
+          break
+        if (avc) {
+          const mode = avc.mode(performance.now(), processedFrames + tailFrames, cost)
+          if (mode === 'stop') break
+          const preferSoftware = mode === 'software'
+          if (software !== preferSoftware) {
+            dispose()
+            software = preferSoftware
+          }
+        }
         if (pair?.clipA !== clipA || pair.clipB !== clipB) {
           dispose()
           // 同じ素材の組を続けて読む間はデコーダーを再利用する。
-          const times = { limit, a: [a.time], b: [b.time] }
+          const times = { limit, a: [a.time], b: [b.time], software }
           for (let i = position + 1; i < candidates.length; i++) {
             const next = candidates[i]
             if (next.clipA !== clipA || next.clipB !== clipB) break
@@ -937,15 +992,35 @@ async function analyze(
         }
         const [left, right] = await readPair(pair, a, b)
         if (shouldStop()) break
-        const frame = compareScore(
-          index,
-          pair,
-          left.data,
-          right.data,
-          left.opaque && right.opaque,
-          true,
-        )
-        if (!shouldStop()) post({ type: 'overview', jobId, index, frame })
+        if (finished[index]) continue
+        const opaque = left.opaque && right.opaque
+        const frame = compareScore(index, pair, left.data, right.data, opaque, true)
+        const { colorThreshold, thumbnailAreaThreshold } = request
+        const rate = frame.differenceRate ?? 0
+        let thumbnails: TimelineDiffRange['thumbnails']
+        if (
+          background &&
+          thumbnailAreaThreshold !== undefined &&
+          rate > 0 &&
+          rate >= thumbnailAreaThreshold
+        ) {
+          try {
+            const pixels = sampleTimelineDiffThumbnail(
+              left.data,
+              right.data,
+              pair,
+              colorThreshold,
+              opaque,
+            )
+            const thumbnail = await encodeTimelineDiffThumbnail(frame.sampleTime, pixels)
+            if (thumbnail) thumbnails = { colorThreshold, entries: [thumbnail] }
+          } catch {
+            // 画像を作れない場合も、時刻と差分率を候補として返す。
+          }
+        }
+        if (!shouldStop() && !finished[index]) {
+          post({ type: 'overview', jobId, index, frame, thumbnails })
+        }
       }
     }
     await new Promise<void>((resolve) => {
@@ -1005,8 +1080,8 @@ async function analyze(
     if (resume && !matchesResumePoint(resume, eventTimes)) {
       throw new StaleResumeError('The frame timing changed. Run a new analysis.')
     }
-    // 保存済み区間と子Workerの確定済み区間を、同じ表で走査対象から除く。
-    const finished = new Uint8Array(totalFrames)
+    // 再開時の保存分と、両 Worker の確定分を概観や再走査の対象から外す。
+    finished = new Uint8Array(totalFrames)
     for (const { startIndex, intervals } of resume?.ranges ?? []) {
       finished.fill(1, startIndex, startIndex + intervals.length)
       reusedFrames += intervals.length
@@ -1023,12 +1098,48 @@ async function analyze(
     }
     const endIndex = message.type === 'tail' ? (message.endIndex ?? totalFrames) : totalFrames
     if (profile) profile.metadataMs = performance.now() - metadataStart
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+    const canUseTwoWorkers =
+      navigator.hardwareConcurrency >= 4 && (memory === undefined || memory > 4)
     if (useOverview && totalFrames > 0) {
-      overviewMs = await runOverview(metadataByMediaId, plan !== null)
-      for (const metadata of metadataByMediaId.values()) delete metadata.overviewDecodeCosts
+      const a = metadataByMediaId.get(request.clipsA[0].mediaId)
+      const b = metadataByMediaId.get(request.clipsB[0].mediaId)
+      const codec = canUseTwoWorkers && plan?.split != null ? a?.parallelKeys?.codec : undefined
+      const background =
+        codec === 'prores' ||
+        (codec === 'avc' &&
+          request.duration >= 60 &&
+          navigator.hardwareConcurrency >= 8 &&
+          !request.readback &&
+          request.separateScale &&
+          (a?.scaleFormat === 'uhd-avc' || a?.scaleFormat === 'dci-avc') &&
+          a.scaleFormat === b?.scaleFormat)
+          ? codec
+          : undefined
+      const overview = runOverview(
+        metadataByMediaId,
+        plan !== null,
+        background,
+        plan?.split ?? 0,
+      ).catch(() => undefined)
+      if (background) {
+        backgroundOverview = overview
+        // 復号器が混雑する前に、従来と同じ最長1秒だけ共通キーを先に調べる。
+        if (background === 'avc') {
+          await Promise.race([
+            overview,
+            new Promise<void>((resolve) =>
+              setTimeout(resolve, timelineDiffOverviewBudgetMs(request.duration)),
+            ),
+          ])
+        }
+      } else overviewMs = await overview
+      for (const metadata of metadataByMediaId.values()) {
+        delete metadata.overviewDecodeCosts
+        delete metadata.proResPacketSizes
+      }
       assertNotCancelled(jobId)
     }
-    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
     let split = plan?.split ?? null
     const secondSplit = resume ? undefined : plan?.secondSplit
     const resumedTailStart = split !== null && firstIndex < split && Boolean(finished[split])
@@ -1037,8 +1148,8 @@ async function analyze(
       const next = finished.indexOf(0, split)
       split = null
       if (next !== -1 && request.duration - eventTimes[next] >= 10) {
-        const a = metadataByMediaId.get(request.clipsA[0].mediaId)?.avcKeyTimes
-        const b = metadataByMediaId.get(request.clipsB[0].mediaId)?.avcKeyTimes
+        const a = metadataByMediaId.get(request.clipsA[0].mediaId)?.parallelKeys?.times
+        const b = metadataByMediaId.get(request.clipsB[0].mediaId)?.parallelKeys?.times
         for (let index = next; index < totalFrames && !finished[index]; index++) {
           if (eventTimes[index] - eventTimes[next] > 1) break
           if (a?.has(eventTimes[index]) && b?.has(eventTimes[index])) {
@@ -1048,8 +1159,6 @@ async function analyze(
         }
       }
     }
-    const canUseTwoWorkers =
-      navigator.hardwareConcurrency >= 4 && (memory === undefined || memory > 4)
     const canSplit =
       split !== null &&
       firstIndex < split &&
@@ -1068,6 +1177,9 @@ async function analyze(
         index: firstIndex,
       }
     }
+    forwardPreview = (active, seeking) =>
+      tails.forEach((tail) => tail.previewActivity(active, seeking))
+
     function launchTail(startIndex: number, endIndex: number, part: number, verifyKeyAt?: number) {
       tails.push(
         startTimelineDiffTail(
@@ -1089,6 +1201,7 @@ async function analyze(
           },
         ),
       )
+      if (playing) tails.at(-1)?.previewActivity(true)
     }
 
     let handledPriority: TimelineDiffPriority | undefined
@@ -1163,15 +1276,17 @@ async function analyze(
     }
 
     if (canPrioritize) notifyPriority = () => tails.forEach((tail) => tail.notifyPriority())
+    const yieldToPreview = () =>
+      playing ? request.previewPriority === 'avc' : performance.now() < previewUntil
     for (let index = firstIndex; index < endIndex; index++) {
-      // 再生中も解析を進める。停止・シーク時は先読みを解放し、連続操作が終わるのを待つ。
-      if (playing) {
+      // ProRes は再生中も少しずつ進める。4K H.264 はプレビューと復号器を取り合うため、停止後に再開する。
+      if (playing && request.previewPriority !== 'avc') {
         if (pending.length) await flushPending()
         await new Promise<void>((resolve) => setTimeout(resolve, 80))
       }
-      if (!playing && performance.now() < previewUntil) {
+      if (yieldToPreview()) {
         await disposeWorkspace()
-        while (!playing && performance.now() < previewUntil) {
+        while (yieldToPreview()) {
           assertNotCancelled(jobId)
           await new Promise<void>((resolve) => setTimeout(resolve, 80))
         }
@@ -1451,6 +1566,8 @@ async function analyze(
       }
     }
   } finally {
+    stopOverview.abort()
+    forwardPreview = undefined
     notifyPriority = undefined
     stopTails()
     pending.length = 0
@@ -1458,6 +1575,7 @@ async function analyze(
     jobs.delete(jobId)
   }
   await flushProgress()
+  if (backgroundOverview) outcome.overviewMs = await backgroundOverview
   post(outcome)
   self.close()
 }

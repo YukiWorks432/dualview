@@ -265,6 +265,70 @@ async function importVideo(page: Page) {
   await expect.poll(() => page.evaluate(() => window.__filmstripLifetime.held.size)).toBe(1)
 }
 
+test('4K AVC のタイムライン画像は復号を切り替えても時刻と内容が対応する', async ({ page }) => {
+  await page.route('**/strip.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<input type="file">' }),
+  )
+  await page.goto('/strip.html')
+  const avc = await page.evaluate(
+    async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.640033' })).supported,
+  )
+  test.skip(!avc, 'This Chromium build does not support 4K H.264 decoding.')
+  await page.locator('input').setInputFiles(path.join('e2e', 'fixtures', 'scale-uhd.mp4'))
+  const captures = await page.evaluate(async () => {
+    const { extractFilmstrip } = await import('/src/lib/filmstripExtractor.ts')
+    const file = document.querySelector('input')!.files![0]
+    const url = URL.createObjectURL(file)
+    // 2コマ目の描画で失敗する場合も、同じ採取時刻から動画要素で続けられる。
+    const original = CanvasRenderingContext2D.prototype.drawImage
+    let failAtSecond = false
+    let ordered = 0
+    CanvasRenderingContext2D.prototype.drawImage = new Proxy(original, {
+      apply(target, context, args) {
+        if (args[0] instanceof VideoFrame) {
+          ordered++
+          if (failAtSecond && ordered === 2) throw new Error('Simulated draw failure')
+        }
+        return Reflect.apply(target, context, args)
+      },
+    })
+    try {
+      const output = []
+      for (const fail of [false, true]) {
+        failAtSecond = fail
+        ordered = 0
+        // 60秒の要求の先頭3枚だけを、右端が1枚だけ黒くなる既知の4K素材で検証する。
+        const strip = await extractFilmstrip(
+          'sample-' + fail,
+          url,
+          60,
+          { maxFrames: 3, frameInterval: 0.5, thumbnailWidth: 640, thumbnailHeight: 360 },
+          file,
+        )
+        const edge = []
+        for (const frame of strip!.frames) {
+          const image = new Image()
+          image.src = frame.dataUrl
+          await image.decode()
+          const context = new OffscreenCanvas(640, 360).getContext('2d')!
+          context.drawImage(image, 0, 0)
+          edge.push(context.getImageData(639, 40, 1, 1).data[0])
+        }
+        output.push({ times: strip!.frames.map((f) => f.time), edge, ordered })
+      }
+      return output
+    } finally {
+      CanvasRenderingContext2D.prototype.drawImage = original
+      URL.revokeObjectURL(url)
+    }
+  })
+  expect(captures.map((c) => c.ordered)).toEqual([3, 2])
+  for (const capture of captures) {
+    expect(capture.times).toEqual([0, 0.5, 1])
+    expect(capture.edge[1]).toBeLessThan(Math.min(capture.edge[0], capture.edge[2]) - 30)
+  }
+})
+
 test('抽出中の移動・トリミング・追加・表示切替後も完了し、再表示で再抽出しない', async ({
   page,
 }) => {

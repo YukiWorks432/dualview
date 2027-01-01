@@ -72,6 +72,182 @@ test('cancels from the overview without counting samples as inspected intervals'
   await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
 })
 
+test('先読みの候補が増えても操作中のマーカーが動かない', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(async () => {
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    const project = usePersistenceStore.getState()
+    return project.currentProjectId && !project.isLoading
+  })
+  await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    useTimelineStore.getState().addMarker('Review')
+  })
+  const marker = page.getByRole('button', { name: 'Jump to marker Review' })
+  const top = () => marker.evaluate((node) => node.getBoundingClientRect().top)
+  for (const width of [1440, 800, 1920]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.evaluate(async () => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      useTimelineDiffStore.getState().beginAnalysis('check', 'pair')
+    })
+    await expect(page.getByRole('group', { name: 'Analysis actions' })).toContainText('Scanned 0%')
+    await marker.hover()
+    const original = await top()
+    await page.evaluate(async () => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      const store = useTimelineDiffStore.getState()
+      for (const index of [0, 30]) {
+        store.receiveOverview('check', index, {
+          startTime: index / 60,
+          endTime: (index + 1) / 60,
+          sampleTime: (index + 0.5) / 60,
+          status: 'compared',
+          differenceRate: index === 0 ? 0 : 0.1,
+        })
+      }
+    })
+    await expect(page.getByRole('button', { name: /Overview: 1 likely/ })).toBeEnabled()
+    expect(await top()).toBe(original)
+    await expect(page.getByRole('button', { name: 'Remove marker Review' })).toBeVisible()
+    await expect(page.getByTitle('Add new track', { exact: true })).toBeInViewport({ ratio: 1 })
+  }
+})
+
+test('inspects the exact overview sample without counting or navigating it as a confirmed change', async ({
+  page,
+}) => {
+  await page.route('**/overview.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }),
+  )
+  await page.goto('/overview.html')
+  await page.evaluate(async () => {
+    const { mountTimelineDiffProgressFixture, useTimelineDiffStore } =
+      await import('/e2e/timelineDiffProgressFixture.tsx')
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    useTimelineStore.setState({ duration: 10, frameRate: 60 })
+    mountTimelineDiffProgressFixture()
+    const store = useTimelineDiffStore.getState()
+    store.beginAnalysis('overview', 'comparison')
+    const swatch = async (color: string) => {
+      const canvas = new OffscreenCanvas(16, 9)
+      const context = canvas.getContext('2d')!
+      context.fillStyle = color
+      context.fillRect(0, 0, 16, 9)
+      return canvas.convertToBlob()
+    }
+    const sampleTime = 5 + 1 / 120
+    store.receiveOverview(
+      'overview',
+      300,
+      {
+        startTime: 5,
+        endTime: 5 + 1 / 60,
+        sampleTime,
+        status: 'compared',
+        differenceRate: 0.13,
+      },
+      {
+        colorThreshold: store.colorThreshold,
+        entries: [
+          {
+            sampleTime,
+            images: [await swatch('red'), await swatch('blue'), await swatch('white')],
+          },
+        ],
+      },
+    )
+    store.receiveOverview('overview', 60, {
+      startTime: 1,
+      endTime: 1 + 1 / 60,
+      sampleTime: 1 + 1 / 120,
+      status: 'compared',
+      differenceRate: 0.01,
+    })
+    usePlaybackStore.setState({ isPlaying: true })
+  })
+  const sampleTime = 5 + 1 / 120
+  const readPlayback = () =>
+    page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      const { currentTime, isPlaying } = usePlaybackStore.getState()
+      return { currentTime, isPlaying }
+    })
+  const menu = page.getByRole('button', { name: /Overview: 1 likely \/ 2 samples/ })
+  await menu.click()
+  const item = page.getByRole('menuitem')
+  await expect(item).toHaveCount(1)
+  await expect(item.getByRole('img')).toHaveCount(3)
+  const previews = await item.locator('img').evaluateAll(async (images: HTMLImageElement[]) => {
+    const canvas = new OffscreenCanvas(1, 1)
+    const context = canvas.getContext('2d')!
+    const colors = []
+    for (const image of images) {
+      await image.decode()
+      context.drawImage(image, 0, 0, 1, 1)
+      colors.push([image.alt, ...context.getImageData(0, 0, 1, 1).data])
+    }
+    return colors
+  })
+  expect(previews).toEqual([
+    ['A', 255, 0, 0, 255],
+    ['B', 0, 0, 255, 255],
+    ['Difference mask', 255, 255, 255, 255],
+  ])
+  expect((await readPlayback()).isPlaying).toBe(true)
+  // 選択中に手前の候補が届いても、表示中の件数と行はそろったままにする。
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineDiffStore.getState().receiveOverview('overview', 240, {
+      startTime: 4,
+      endTime: 4 + 1 / 60,
+      sampleTime: 4 + 1 / 120,
+      status: 'compared',
+      differenceRate: 0.2,
+    })
+  })
+  await expect(page.locator('[data-overview-likely="true"]')).toHaveCount(2)
+  await expect(menu).toBeVisible()
+  await expect(item).toContainText('13.00%')
+  await item.press('Enter')
+  await expect(page.getByRole('button', { name: /Overview: 2 likely \/ 3 samples/ })).toBeVisible()
+  expect(await readPlayback()).toEqual({ currentTime: sampleTime, isPlaying: false })
+  await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeDisabled()
+  await expect(page.getByRole('group', { name: 'Analysis actions' })).toContainText('Scanned 0%')
+  await expect(page.getByRole('group', { name: 'Analysis settings' })).toContainText('0 found')
+
+  // Pixel の変更でマスクが無効になっても時刻と面積で選べる。
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineDiffStore.getState().setColorThreshold(0.24)
+  })
+  await page.getByRole('button', { name: /Overview: 2 likely/ }).click()
+  await expect(item).toHaveCount(2)
+  await expect(item.last()).toContainText('13.00%')
+  await expect(item.last().getByRole('img')).toHaveCount(0)
+  await item.first().click()
+  expect(await readPlayback()).toEqual({ currentTime: 4 + 1 / 120, isPlaying: false })
+
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    usePlaybackStore.getState().seek(0)
+  })
+  const lane = page.getByRole('img', { name: /Read-only A\/B difference lane/ })
+  // 1 px ずれて押しても、観測した時刻へ移動する。
+  await lane.click({ position: { x: sampleTime * 160 + 1, y: 3 } })
+  expect(await readPlayback()).toEqual({ currentTime: sampleTime, isPlaying: false })
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    const store = useTimelineDiffStore.getState()
+    store.receiveFrames('overview', { startIndex: 240, frames: [store.overview[240]] }, 600)
+    store.receiveFrames('overview', { startIndex: 300, frames: [store.overview[300]] }, 600)
+  })
+  await expect(page.getByRole('button', { name: /Overview: 0 likely \/ 1 sample/ })).toBeDisabled()
+  await expect(page.getByRole('group', { name: 'Analysis actions' })).toContainText('Scanned <1%')
+  await expect(page.getByRole('button', { name: 'Next highlighted interval' })).toBeEnabled()
+})
+
 async function sampleFrameDifferenceRates(
   lane: import('@playwright/test').Locator,
   duration: number,
@@ -117,6 +293,131 @@ async function sampleFrameDifferenceRates(
     return Number(match?.[1] ?? 0)
   })
 }
+
+async function openUhdAvcPair(page: import('@playwright/test').Page) {
+  await page.goto('/')
+  const avc = await page.evaluate(
+    async () => (await VideoDecoder.isConfigSupported({ codec: 'avc1.64000a' })).supported,
+  )
+  test.skip(!avc, 'This Chromium build does not support H.264 decoding.')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'scale-uhd.mp4')
+  await uploadToTrack(page, 'Media B', 'scale-uhd.mp4')
+  const actions = page.getByRole('group', { name: 'Analysis actions' })
+  await expect(actions).toContainText('Complete')
+  return actions
+}
+
+for (const [mode, start, release] of [
+  ['slider', 'before seek', 'seeked'],
+  ['slider', 'before seek', 'deadline'],
+  ['split', 'before seek', 'seeked'],
+  ['quad', 'before seek', 'deadline'],
+  ['slider', 'during seek', 'deadline'],
+  ['split', 'during seek without a start event', 'seeked'],
+] as const) {
+  test(`keeps 4K AVC preview priority in ${mode} when started ${start} until ${release}`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    const actions = await openUhdAvcPair(page)
+    await page.evaluate(async (mode) => {
+      const { useProjectStore } = await import('/src/stores/projectStore.ts')
+      useProjectStore.getState().setComparisonMode(mode)
+    }, mode)
+    const previews = page.locator('video[data-frame-source-media-id]')
+    await expect(previews).toHaveCount(2)
+    await expect
+      .poll(() =>
+        previews.evaluateAll((videos) =>
+          videos.every(
+            (video) => video instanceof HTMLVideoElement && video.readyState >= 2 && !video.seeking,
+          ),
+        ),
+      )
+      .toBe(true)
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 60_000)))
+    await page.evaluate(async (start) => {
+      const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+      const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+      useTimelineStore.getState().setDuration(60)
+      if (start === 'before seek') startTimelineDiffAnalysis()
+      // 両方の動画がシーク中なら、位置を再指定しても新しい seeking は届かない。
+      for (const video of document.querySelectorAll('video[data-frame-source-media-id]')) {
+        Object.defineProperty(video, 'seeking', { configurable: true, value: true })
+        if (start !== 'during seek without a start event') video.dispatchEvent(new Event('seeking'))
+      }
+    }, start)
+    if (start !== 'before seek') {
+      await page.clock.fastForward(600)
+      await page.evaluate(async () => {
+        const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+        startTimelineDiffAnalysis()
+      })
+      expect(await actions.textContent()).toContain('Preview priority')
+    }
+    await page.clock.fastForward(start === 'before seek' ? 2400 : 1800)
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      usePlaybackStore.getState().seek(0)
+    })
+    await page.clock.fastForward(600)
+    expect(await actions.textContent()).toContain('Preview priority')
+
+    if (release === 'seeked') {
+      for (const index of [0, 1]) {
+        await previews.nth(index).evaluate((video) => {
+          Reflect.deleteProperty(video, 'seeking')
+          video.dispatchEvent(new Event('seeked'))
+        })
+        if (index === 0) expect(await actions.textContent()).toContain('Preview priority')
+      }
+    } else {
+      await page.clock.fastForward(600)
+    }
+    await expect(actions).toContainText('Complete')
+    if (release === 'deadline' && start === 'during seek') {
+      // 完了通知が来ないまま再解析しても、同じシークのために再度待たない。
+      await page.evaluate(async () => {
+        const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+        startTimelineDiffAnalysis()
+      })
+      await expect(actions).toContainText('Complete')
+    }
+  })
+}
+
+test('continues a 4K AVC comparison automatically after playback takes priority', async ({
+  page,
+}) => {
+  const actions = await openUhdAvcPair(page)
+
+  // 4K 素材は同じ3フレーム。末尾を空白にして、長尺タイムラインでの再生を確かめる。
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const { startTimelineDiffAnalysis } = await import('/src/hooks/useTimelineDiff.ts')
+    useTimelineStore.getState().setDuration(60)
+    usePlaybackStore.getState().play()
+    startTimelineDiffAnalysis()
+  })
+  await expect(actions).toContainText('Preview priority')
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-track]')).some(
+      (video) => video.currentTime > 0.25,
+    ),
+  )
+  await page.getByRole('button', { name: 'Pause', exact: true }).first().click()
+  await expect(actions).toContainText('Complete')
+  const scores = await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    return useTimelineDiffStore
+      .getState()
+      .frames.filter((f) => f.status === 'compared')
+      .map((f) => f.differenceRate)
+  })
+  expect(scores).toEqual([0, 0, 0])
+})
 
 test('ProRes analysis preserves every interval when playback priority ends', async ({ page }) => {
   await page.route('**/prores.html', (route) =>

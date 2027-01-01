@@ -30,7 +30,7 @@ let browser
 let memory
 try {
   browser = await chromium.launch({
-    args: ['--mute-audio'],
+    args: ['--mute-audio', ...(process.env.TIMELINE_DIFF_GPU === '1' ? ['--enable-gpu'] : [])],
     executablePath: process.env.BROWSER_EXECUTABLE_PATH,
   })
   if (process.env.TIMELINE_DIFF_MEMORY === '1') {
@@ -45,6 +45,8 @@ try {
       firstHighlight: null,
       firstOverviewMark: null,
       firstOverviewHighlight: null,
+      overviewSamples: 0,
+      firstNotice: [],
       finished: null,
       completionVisible: null,
       clipIds: null,
@@ -101,20 +103,26 @@ try {
         super(url, options)
         if (!String(url).includes('timelineDiff.worker')) return
         this.addEventListener('message', ({ data }) => {
+          const now = performance.now()
+          if (data.type === 'overview') {
+            state.overviewSamples++
+            if (data.frame.differenceRate >= 0.02) state.firstNotice[data.index] ??= now
+          }
           if (data.type === 'progress') {
-            state.firstResult ??= performance.now()
+            state.firstResult ??= now
             const { startIndex, frames } = data.range ?? {
               startIndex: state.frames.length,
               frames: data.frames,
             }
             frames.forEach((frame, i) => {
               state.frames[startIndex + i] = frame
-              if (state.firstHighlight === null && frame.differenceRate >= 0.02) {
-                state.firstHighlight = { time: performance.now(), sampleTime: frame.sampleTime }
+              if (frame.differenceRate >= 0.02) {
+                state.firstNotice[startIndex + i] ??= now
+                state.firstHighlight ??= { time: now, sampleTime: frame.sampleTime }
               }
             })
           }
-          if (data.type === 'finished') state.finished = { ...data, time: performance.now() }
+          if (data.type === 'finished') state.finished = { ...data, time: now }
         })
       }
       postMessage(message, transfer) {
@@ -130,9 +138,10 @@ try {
     const sourceIds = new WeakMap()
     const drawn = new WeakMap()
     let nextSourceId = 0
-    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')
-    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
-      ...time,
+    // 抽出は常に1素材ずつ進む。途中でシークに切り替わっても同じ動画の番号を使う。
+    const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      ...src,
       set(value) {
         if (
           this instanceof HTMLVideoElement &&
@@ -141,7 +150,16 @@ try {
           this.crossOrigin === 'anonymous' &&
           this.muted
         ) {
-          if (!sourceIds.has(this)) sourceIds.set(this, ++nextSourceId)
+          sourceIds.set(this, ++nextSourceId)
+        }
+        src.set.call(this, value)
+      },
+    })
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...time,
+      set(value) {
+        if (sourceIds.has(this)) {
           const sample = { source: sourceIds.get(this), requested: value, start: performance.now() }
           active.set(this, sample)
           state.thumbnails.push(sample)
@@ -151,8 +169,18 @@ try {
     })
     const drawImage = CanvasRenderingContext2D.prototype.drawImage
     CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
-      if (this.canvas.width === 80 && this.canvas.height === 45 && active.has(source)) {
-        drawn.set(this.canvas, source)
+      if (this.canvas.width === 80 && this.canvas.height === 45) {
+        if (typeof VideoFrame !== 'undefined' && source instanceof VideoFrame) {
+          // 順次取得ではシーク要求がない。描画したフレームの時刻を直接読む。
+          const sample = {
+            source: nextSourceId,
+            requested: null,
+            actual: source.timestamp / 1e6,
+          }
+          active.set(source, sample)
+          state.thumbnails.push(sample)
+        }
+        if (active.has(source)) drawn.set(this.canvas, source)
       }
       return drawImage.call(this, source, ...args)
     }
@@ -164,7 +192,7 @@ try {
         const sample = active.get(source)
         if (sample) {
           sample.captured = performance.now()
-          sample.actual = source.currentTime
+          if (sample.requested !== null) sample.actual = source.currentTime
         }
       }
       return result
@@ -199,6 +227,9 @@ try {
   await page.goto(server.resolvedUrls.local[0])
   await page.getByRole('tab', { name: 'Side by Side comparison mode' }).click()
   if (mode === 'off') await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  const session = await browser.newBrowserCDPSession()
+  const { processInfo: initial } = await session.send('SystemInfo.getProcessInfo')
+  const cpuStart = new Map(initial.map(({ id, cpuTime }) => [id, cpuTime]))
   for (const [index, file] of [a, b].entries()) {
     const chooser = page.waitForEvent('filechooser')
     await page
@@ -359,7 +390,27 @@ try {
     { timeout: 45 * 60_000 },
   )
   await complete.dispose()
+  // 測定中に起動したプロセスも含め、終了時に残っているプロセスごとの差を足す。
+  const { processInfo } = await session.send('SystemInfo.getProcessInfo')
+  await session.detach()
+  const browserCpuSeconds = processInfo.reduce(
+    (sum, { id, cpuTime }) => sum + cpuTime - (cpuStart.get(id) ?? 0),
+    0,
+  )
   const state = await page.evaluate(() => window.comparisonDiagnostic)
+  // 連続した差分を確定結果でまとめ、候補と確定のうち最も早い通知を採る。
+  const changes = []
+  for (const [index, frame] of state.frames.entries()) {
+    if ((frame?.differenceRate ?? 0) < 0.02) continue
+    const firstNoticeMs = state.firstNotice[index] - state.loadStart
+    if (state.frames[index - 1]?.differenceRate >= 0.02) {
+      const change = changes.at(-1)
+      change.endTime = frame.endTime
+      change.firstNoticeMs = Math.min(change.firstNoticeMs, firstNoticeMs)
+    } else {
+      changes.push({ startTime: frame.startTime, endTime: frame.endTime, firstNoticeMs })
+    }
+  }
   const errors = known
     ? validateKnownComparison(
         state.frames.map((frame) => ({
@@ -400,8 +451,8 @@ try {
       captured.some(
         ({ source, requested, actual }, i) =>
           source !== 1 + Math.floor(i / 60) ||
-          requested !== i % 60 ||
-          Math.abs(actual - requested) > 0.001,
+          (requested !== null && requested !== i % 60) ||
+          Math.abs(actual - (i % 60)) > 0.001,
       )
     )
       errors.push('Incomplete or incorrect filmstrip')
@@ -427,6 +478,9 @@ try {
       firstOverviewMark: sinceAnalysisStarted(state.firstOverviewMark),
       firstOverviewHighlight: sinceAnalysisStarted(state.firstOverviewHighlight),
       firstHighlight: sinceAnalysisStarted(state.firstHighlight),
+      overviewSamples: state.overviewSamples,
+      changes,
+      browserCpuSeconds,
       overviewMs: state.finished.overviewMs,
       analysisMs: state.finished.time - state.analysisStarted,
       workerFinishedMs: state.finished.time - state.loadStart,

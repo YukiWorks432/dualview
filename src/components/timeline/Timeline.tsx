@@ -451,7 +451,7 @@ export function Timeline() {
       onPointerCancel={viewport.stop}
       onLostPointerCapture={viewport.stop}
       className={cn(
-        '@container/timeline h-64 md:h-80 bg-surface border-t border-border flex flex-col select-none outline-none focus-visible:ring-2 focus-visible:ring-primary',
+        '@container/timeline h-64 md:h-auto md:min-h-80 bg-surface border-t border-border flex flex-col select-none outline-none focus-visible:ring-2 focus-visible:ring-primary',
         viewport.panning
           ? 'cursor-grabbing [&_*]:cursor-grabbing'
           : viewport.hand && 'cursor-grab [&_*]:cursor-grab',
@@ -733,8 +733,8 @@ export function Timeline() {
 
       <TimelineDiffControls />
 
-      {/* Timeline area */}
-      <div className="flex-1 flex overflow-hidden">
+      {/* 比較操作が折り返しても、目盛り・差分・2トラックと追加ボタンが収まる高さを確保する。 */}
+      <div className="flex-1 md:basis-58 flex overflow-hidden">
         {/* Track labels - hidden on mobile */}
         <div className="hidden md:block w-40 flex-shrink-0 border-r border-border overflow-hidden">
           <div style={{ transform: `translateY(-${viewport.view.top}px)` }}>

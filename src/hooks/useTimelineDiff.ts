@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
 
-import type {
-  TimelineDiffPriority,
-  TimelineDiffRequest,
-  TimelineDiffSource,
-  TimelineDiffWorkerResponse,
+import {
+  TIMELINE_DIFF_PREVIEW_GRACE_MS,
+  type TimelineDiffPriority,
+  type TimelineDiffRequest,
+  type TimelineDiffSource,
+  type TimelineDiffWorkerResponse,
 } from '../lib/media/timelineDiffParallel'
 import type {
   TimelineDiffThumbnailRequest,
@@ -20,23 +21,50 @@ import type { TimelineClip } from '../types'
 interface TimelineDiffSnapshot {
   input: TimelineDiffRequest
   fingerprint: string
-  hasProRes: boolean
 }
 
 interface ActiveJob {
   worker: Worker
   jobId: string
-  hasProRes: boolean
+  previewPriority: TimelineDiffRequest['previewPriority']
+}
+
+const PREVIEW_VIDEO = 'video[data-frame-source-media-id]'
+// シークは解析の開始・再開をまたぐ。期限切れ後も video.seeking が残る場合がある。
+let previewSeek: 'idle' | 'expired' | number = 'idle'
+
+function isPreviewSeeking() {
+  return Array.from(document.querySelectorAll<HTMLVideoElement>(PREVIEW_VIDEO)).some(
+    (video) => video.seeking,
+  )
+}
+
+function setPreviewSeek(state: 'seeking' | 'idle' | 'expired') {
+  if (typeof previewSeek === 'number') clearTimeout(previewSeek)
+  // 表示の切り替えで seeked が届かなくても復号を再開する。
+  previewSeek =
+    state === 'seeking' ? window.setTimeout(() => setPreviewSeek('expired'), 3600) : state
+  if (activeJob?.previewPriority === 'avc') {
+    notifyPreviewActivity(usePlaybackStore.getState().isPlaying)
+  }
 }
 
 function notifyPreviewActivity(playing: boolean) {
-  if (!activeJob?.hasProRes) return
+  if (!activeJob?.previewPriority) return
+  // 再指定は動画側で保留されることがある。実際のシークの終了と区別する。
+  const seeking = !playing && activeJob.previewPriority === 'avc' && typeof previewSeek === 'number'
   if (useTimelineDiffStore.getState().jobId === activeJob.jobId) {
     useTimelineDiffStore.setState({
-      previewPriorityUntil: playing ? Infinity : performance.now() + 350,
+      previewPriorityUntil:
+        playing || seeking ? Infinity : performance.now() + TIMELINE_DIFF_PREVIEW_GRACE_MS,
     })
   }
-  activeJob.worker.postMessage({ type: 'previewActivity', jobId: activeJob.jobId, playing })
+  activeJob.worker.postMessage({
+    type: 'previewActivity',
+    jobId: activeJob.jobId,
+    playing,
+    seeking,
+  })
 }
 
 let activeJob: ActiveJob | null = null
@@ -112,10 +140,25 @@ function buildSnapshot(
     resolution,
   })
 
+  const hasProRes = sources.some(({ id }) => mediaById.get(id)?.playbackBackend === 'mediabunny')
+  const largeAvc =
+    resolution === 'standard' &&
+    timeline.duration >= 60 &&
+    clipsA.length === 1 &&
+    clipsB.length === 1 &&
+    sources.length > 0 &&
+    sources.every(({ id }) => {
+      const media = mediaById.get(id)
+      return (
+        media?.videoCodec === 'avc' &&
+        media.height === 2160 &&
+        (media.width === 3840 || media.width === 4096)
+      )
+    })
   return {
     fingerprint,
-    hasProRes: sources.some(({ id }) => mediaById.get(id)?.playbackBackend === 'mediabunny'),
     input: {
+      previewPriority: hasProRes ? 'prores' : largeAvc ? 'avc' : undefined,
       parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
       balanceResume: import.meta.env.VITE_TIMELINE_DIFF_BALANCED_RESUME === '1',
       separateScale: true,
@@ -221,12 +264,13 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     return
   }
 
-  activeJob = { worker, jobId, hasProRes: snapshot.hasProRes }
+  activeJob = { worker, jobId, previewPriority: snapshot.input.previewPriority }
   worker.addEventListener('message', (event: MessageEvent<TimelineDiffWorkerResponse>) => {
     if (activeJob?.worker !== worker || event.data.jobId !== jobId) return
 
     if (event.data.type === 'overview') {
-      useTimelineDiffStore.getState().receiveOverview(jobId, event.data.index, event.data.frame)
+      const { index, frame, thumbnails } = event.data
+      useTimelineDiffStore.getState().receiveOverview(jobId, index, frame, thumbnails)
       return
     }
     if (event.data.type === 'progress') {
@@ -264,7 +308,13 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
       input: { ...snapshot.input, priority: getAnalysisPriority() },
       resume,
     })
-    if (usePlaybackStore.getState().isPlaying) notifyPreviewActivity(true)
+    const playing = usePlaybackStore.getState().isPlaying
+    const avc = activeJob.previewPriority === 'avc'
+    if (avc && previewSeek === 'idle' && isPreviewSeeking()) {
+      setPreviewSeek('seeking')
+    } else if (playing || (avc && typeof previewSeek === 'number')) {
+      notifyPreviewActivity(playing)
+    }
   } catch (error) {
     useTimelineDiffStore
       .getState()
@@ -392,6 +442,14 @@ export function useTimelineDiffLifecycle(): void {
       scheduleAutoAnalysis()
     }
 
+    const onSeek = (event: Event) => {
+      if (!(event.target instanceof HTMLVideoElement) || !event.target.matches(PREVIEW_VIDEO))
+        return
+      if (event.type === 'seeked' && isPreviewSeeking()) return
+      setPreviewSeek(event.type === 'seeking' ? 'seeking' : 'idle')
+    }
+    document.addEventListener('seeking', onSeek, true)
+    document.addEventListener('seeked', onSeek, true)
     const unsubscribePlayback = usePlaybackStore.subscribe((state, previous) => {
       if (state.isPlaying !== previous.isPlaying || state.seekRevision !== previous.seekRevision) {
         notifyPreviewActivity(state.isPlaying)
@@ -432,6 +490,10 @@ export function useTimelineDiffLifecycle(): void {
       if (analysisSettledListener === scheduleAutoAnalysis) analysisSettledListener = null
       unsubscribeTimeline()
       unsubscribePlayback()
+      if (typeof previewSeek === 'number') clearTimeout(previewSeek)
+      previewSeek = 'idle'
+      document.removeEventListener('seeking', onSeek, true)
+      document.removeEventListener('seeked', onSeek, true)
       unsubscribeMedia()
       unsubscribeProject()
       unsubscribeSettings()

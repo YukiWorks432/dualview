@@ -7,6 +7,7 @@ import {
   mergeTimelineDiffRasterInterval,
   type TimelineDiffFrameScore,
 } from '../../lib/media/timelineDiff'
+import { inspectTimelineDiff } from '../../lib/media/timelineDiffNavigation'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
 import { formatDifferenceRate } from './formatDifferenceRate'
@@ -130,17 +131,25 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
 
   const pendingOverview = Object.entries(overview).filter(([index]) => !frameTable[Number(index)])
   const hovered = pointer ? targetAt(pointer) : null
-  const hoveredOverview =
-    pointer && pointer.y <= 6
-      ? pendingOverview.find(
-          ([, frame]) => Math.abs(frame.sampleTime * pixelsPerSecond - pointer.x) <= 2,
-        )?.[1]
-      : undefined
+  function overviewAt({ x, y }: NonNullable<typeof pointer>) {
+    if (y > 6) return
+    let nearest: TimelineDiffFrameScore | undefined
+    let distance = 2
+    for (const [, frame] of pendingOverview) {
+      const dx = Math.abs(frame.sampleTime * pixelsPerSecond - x)
+      if (dx <= distance) {
+        nearest = frame
+        distance = dx
+      }
+    }
+    return nearest
+  }
+  const hoveredOverview = pointer && overviewAt(pointer)
   const hoveredFrame = hovered?.frame
   const hoveredSegment = hovered ? findTimelineDiffSegmentAtTime(segments, hovered.time) : null
 
   const hoverTitle = hoveredOverview
-    ? `Overview sample at ${hoveredOverview.sampleTime.toFixed(3)}s · ${formatDifferenceRate(hoveredOverview.differenceRate ?? 0, 2)} differing area`
+    ? `Overview sample at ${hoveredOverview.sampleTime.toFixed(3)}s · ${formatDifferenceRate(hoveredOverview.differenceRate ?? 0, 2)} differing area · Click to pause here`
     : hoveredFrame
       ? [
           `${hoveredFrame.startTime.toFixed(3)}–${hoveredFrame.endTime.toFixed(3)}s`,
@@ -282,7 +291,10 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
           // Chromium の click では座標が整数になるため、直前の pointerup から列を選ぶ。
           const position = event.detail > 0 ? releasedPointer.current : null
           releasedPointer.current = null
-          const target = targetAt(position ?? pointerPosition(event))
+          const at = position ?? pointerPosition(event)
+          const sample = overviewAt(at)
+          if (sample) return inspectTimelineDiff(sample.sampleTime)
+          const target = targetAt(at)
           const exact = Boolean(target.frame && isHighlighted(target.frame, areaThreshold))
           seek(target.time, { exact })
         }}

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { collectTimelineDiffEventTimes, type TimelineDiffFrameScore } from './timelineDiff'
 import {
+  findTimelineDiffPriorityRange,
   planTimelineDiff,
   matchesResumePoint,
   startTimelineDiffTail,
@@ -28,7 +29,7 @@ function example() {
       displayWidth: 3840,
       displayHeight: 2160,
       orderedRead: true,
-      avcKeyTimes: new Set(keys),
+      parallelKeys: { codec: 'avc', times: new Set(keys) },
     }
   }
   const a = video([0, 4, 5, 6, 11])
@@ -58,7 +59,9 @@ function fiveMinuteExample(period: number) {
   const times = Array.from({ length: 9001 }, (_, index) => index / 30)
   for (const track of [a, b]) {
     track.frames = times.slice(0, -1).map((timestamp) => ({ timestamp, duration: 1 / 30 }))
-    track.avcKeyTimes = new Set(times.filter((_, i) => i % (track === a ? 150 : period) === 0))
+    track.parallelKeys!.times = new Set(
+      times.filter((_, i) => i % (track === a ? 150 : period) === 0),
+    )
   }
   return { input, metadata, times, b }
 }
@@ -69,17 +72,41 @@ describe('timeline difference partitioning', () => {
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(5)
   })
 
+  it('partitions aligned ProRes at the midpoint and keeps mixed formats on the regular path', () => {
+    const { input, metadata, eventTimes, a, b } = example()
+    a.parallelKeys = { codec: 'prores', times: new Set(a.frames.map((frame) => frame.timestamp)) }
+    expect(planTimelineDiff(input, metadata, eventTimes)).toBeNull()
+    b.parallelKeys = { codec: 'prores', times: new Set(b.frames.map((frame) => frame.timestamp)) }
+    expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(6)
+    expect(
+      findTimelineDiffPriorityRange(
+        { time: 9.5 },
+        input,
+        metadata,
+        eventTimes,
+        new Uint8Array(12),
+        1,
+      ),
+    ).toEqual({
+      startIndex: 9,
+      endIndex: 12,
+      keyTime: 9,
+    })
+    input.clipsB[0].inPoint = 1
+    expect(planTimelineDiff(input, metadata, eventTimes)).toBeNull()
+  })
+
   it('keeps a single scan if the only common keys are near the ends', () => {
     const { input, metadata, eventTimes, b } = example()
-    b.avcKeyTimes = new Set([0, 8, 11])
+    b.parallelKeys!.times = new Set([0, 8, 11])
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBeNull()
   })
 
   it('allows one second of preceding decode only if no common middle key exists', () => {
     const { input, metadata, eventTimes, b } = example()
-    b.avcKeyTimes = new Set([0, 7, 11])
+    b.parallelKeys!.times = new Set([0, 7, 11])
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(7)
-    b.avcKeyTimes.add(4)
+    b.parallelKeys!.times.add(4)
     expect(planTimelineDiff(input, metadata, eventTimes)?.split).toBe(4)
   })
 
@@ -106,7 +133,7 @@ describe('timeline difference partitioning', () => {
       split: 3000,
       secondSplit: 6000,
     })
-    b.avcKeyTimes = new Set([0, 150])
+    b.parallelKeys!.times = new Set([0, 150])
     expect(planTimelineDiff({ ...input, diagnosticThreeWay: true }, metadata, times)).toEqual({
       split: 4500,
     })
@@ -165,9 +192,9 @@ describe('timeline difference partitioning', () => {
       },
     ],
     [
-      'non-AVC or alpha',
+      'source without eligible split keys',
       ({ b }) => {
-        b.avcKeyTimes = undefined
+        b.parallelKeys = undefined
       },
     ],
     [
@@ -204,8 +231,9 @@ describe('timeline difference partitioning', () => {
   )
 })
 
-function startTail() {
+function startTail(previewPriority?: TimelineDiffRequest['previewPriority']) {
   const { input, metadata, eventTimes } = example()
+  input.previewPriority = previewPriority
   const request: TailRequest = {
     type: 'tail',
     jobId: 'job',
@@ -292,6 +320,132 @@ describe('timeline difference tail delivery', () => {
     frame(6)
     expect(committed).toEqual([5])
     expect(terminate).toHaveBeenCalledOnce()
+  })
+
+  it('can prioritize a new seek after a long AVC preview while waiting at the split', async () => {
+    vi.useFakeTimers()
+    const { tail, frame, committed, terminate } = startTail('avc')
+    let seekPending = false
+    const waiting = tail.wait(() => !seekPending)
+    await vi.advanceTimersByTimeAsync(4600)
+    tail.previewActivity(true)
+    await vi.advanceTimersByTimeAsync(12000)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(700)
+    seekPending = true
+    tail.notifyPriority()
+    expect(await waiting).toBe(false)
+    expect(terminate).not.toHaveBeenCalled()
+    frame(5)
+    expect(committed).toEqual([5])
+    tail.stop()
+  })
+
+  it.each(['resume', 'cancel'])(
+    'recovers an unresponsive AVC tail after preview %s',
+    async (action) => {
+      vi.useFakeTimers()
+      const { tail, abort, terminate } = startTail('avc')
+      tail.previewActivity(true)
+      const waiting = tail.wait()
+      await vi.advanceTimersByTimeAsync(9000)
+      if (action === 'cancel') abort.abort()
+      else tail.previewActivity(false)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(terminate).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await waiting
+      expect(tail.failure).toBe('timeout')
+      expect(terminate).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('counts the time already spent waiting when a paused AVC seek repeats', async () => {
+    vi.useFakeTimers()
+    const { tail, terminate } = startTail('avc')
+    let changed = false
+    const waiting = tail.wait(() => !changed)
+    await vi.advanceTimersByTimeAsync(4000)
+    tail.previewActivity(false)
+    changed = true
+    tail.notifyPriority()
+    expect(await waiting).toBe(false)
+    // 同じ位置を再指定しても、350 ms の猶予と残りの1秒だけ待つ。
+    const resumed = tail.wait()
+    await vi.advanceTimersByTimeAsync(1349)
+    expect(terminate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(terminate).toHaveBeenCalledOnce()
+    await resumed
+    expect(tail.failure).toBe('timeout')
+  })
+
+  it('excludes overlapping AVC seeks and their shared grace period just once', async () => {
+    vi.useFakeTimers()
+    const { tail, frame, committed, terminate } = startTail('avc')
+    const waiting = tail.wait()
+    await vi.advanceTimersByTimeAsync(4200)
+    frame(5)
+    await vi.advanceTimersByTimeAsync(3000)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(100)
+    tail.previewActivity(false, true)
+    await vi.advanceTimersByTimeAsync(3200)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(200)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(2349)
+    expect(terminate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(terminate).toHaveBeenCalledOnce()
+    await waiting
+    expect(tail.failure).toBe('timeout')
+    expect(committed).toEqual([5])
+  })
+
+  it('keeps a responsive ProRes tail across a long paused scrub', async () => {
+    vi.useFakeTimers()
+    const { tail, frame, committed, terminate } = startTail('prores')
+    let changed = false
+    const waiting = tail.wait(() => !changed)
+    await vi.advanceTimersByTimeAsync(2300)
+    changed = true
+    tail.previewActivity(false)
+    tail.notifyPriority()
+    expect(await waiting).toBe(false)
+    // 確定済みの範囲をドラッグしている間は、親も子も復号を休む。
+    for (let i = 0; i < 60; i++) {
+      await vi.advanceTimersByTimeAsync(100)
+      tail.previewActivity(false)
+      tail.notifyPriority()
+    }
+    await vi.advanceTimersByTimeAsync(350)
+    const resumed = tail.wait()
+    await vi.advanceTimersByTimeAsync(200)
+    frame(5)
+    expect(committed).toEqual([5])
+    expect(terminate).not.toHaveBeenCalled()
+    tail.stop()
+    await resumed
+  })
+
+  it('counts ProRes playback but excludes paused seek time from the same stall timeout', async () => {
+    vi.useFakeTimers()
+    const { tail, terminate } = startTail('prores')
+    const waiting = tail.wait()
+    await vi.advanceTimersByTimeAsync(3500)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(100)
+    // 再生するとシークの猶予中でも ProRes の復号は再開する。
+    tail.previewActivity(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    tail.previewActivity(false)
+    await vi.advanceTimersByTimeAsync(849)
+    expect(terminate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(terminate).toHaveBeenCalledOnce()
+    await waiting
+    expect(tail.failure).toBe('timeout')
   })
 
   it('starts a stall timeout only when the first worker needs the tail', async () => {

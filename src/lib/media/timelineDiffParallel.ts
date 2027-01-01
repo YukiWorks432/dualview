@@ -2,6 +2,9 @@ import type { MediaType, TimelineClip } from '../../types'
 import type { FrameTiming, TimelineDiffFrameInterval, TimelineDiffFrameScore } from './timelineDiff'
 import type { TimelineDiffThumbnail } from './timelineDiffThumbnails'
 
+export const TIMELINE_DIFF_PREVIEW_GRACE_MS = 350
+const TAIL_TIMEOUT_MS = 5000
+
 export interface TimelineDiffSource {
   id: string
   type: MediaType
@@ -20,6 +23,7 @@ export interface TimelineDiffRequest {
   balanceResume?: boolean
   profile?: boolean
   priority?: TimelineDiffPriority
+  previewPriority?: 'avc' | 'prores'
   duration: number
   clipsA: TimelineClip[]
   clipsB: TimelineClip[]
@@ -40,7 +44,8 @@ export interface SourceMetadata {
   displayHeight: number
   orderedRead: boolean
   scaleFormat?: 'uhd-avc' | 'dci-avc' | 'uhd-hevc'
-  avcKeyTimes?: Set<number>
+  proResPacketSizes?: Map<number, number>
+  parallelKeys?: { codec: 'avc' | 'prores'; times: Set<number> }
   overviewDecodeCosts?: Map<number, number>
   unsupportedReason?: string
 }
@@ -88,8 +93,8 @@ export function findTimelineDiffPriorityRange(
 
   // planTimelineDiff がフレーム時刻の対応を確認済み。キー検索は元の提示時刻を使う。
   const a = metadata.get(request.clipsA[0].mediaId)!
-  const keysB = metadata.get(request.clipsB[0].mediaId)!.avcKeyTimes!
-  const keysA = a.avcKeyTimes!
+  const keysB = metadata.get(request.clipsB[0].mediaId)!.parallelKeys!.times
+  const keysA = a.parallelKeys!.times
   let keyA = -Infinity
   let keyB = -Infinity
   let keyIndex = -1
@@ -129,6 +134,7 @@ export type TimelineDiffWorkerResponse =
       jobId: string
       index: number
       frame: TimelineDiffFrameScore
+      thumbnails?: TimelineDiffRange['thumbnails']
     }
   | {
       type: 'progress'
@@ -168,7 +174,14 @@ export function planTimelineDiff(
 
   const a = metadata.get(clipsA[0].mediaId)
   const b = metadata.get(clipsB[0].mediaId)
-  if (!a?.avcKeyTimes || !b?.avcKeyTimes || !a.orderedRead || !b.orderedRead) return null
+  if (
+    !a?.parallelKeys ||
+    !b?.parallelKeys ||
+    a.parallelKeys.codec !== b.parallelKeys.codec ||
+    !a.orderedRead ||
+    !b.orderedRead
+  )
+    return null
 
   const count = times.length - 1
   if (count < 2 || a.frames.length !== count || b.frames.length !== count) return null
@@ -208,8 +221,8 @@ export function planTimelineDiff(
       return null
 
     if (!request.parallel || duration - times[rangeStart] < 10) continue
-    const isKeyA = a.avcKeyTimes.has(frame.timestamp)
-    const isKeyB = b.avcKeyTimes.has(frame.timestamp)
+    const isKeyA = a.parallelKeys.times.has(frame.timestamp)
+    const isKeyB = b.parallelKeys.times.has(frame.timestamp)
     if (isKeyA) keyA = frame.timestamp
     if (isKeyB) keyB = frame.timestamp
     if (triple && isKeyA && isKeyB) {
@@ -274,7 +287,9 @@ export function startTimelineDiffTail(
   let closed = false
   let received = request.startIndex
   let wake: (() => void) | undefined
-  let deadline: number | undefined
+  let timeoutMs = TAIL_TIMEOUT_MS
+  let waitingSince: number | undefined
+  let previewPaused = false
   let failure: string | undefined
   let profile: TimelineDiffProfile[] | undefined
 
@@ -291,8 +306,16 @@ export function startTimelineDiffTail(
     stop()
   }
 
+  function resetTimeout() {
+    timeoutMs = TAIL_TIMEOUT_MS
+    waitingSince = undefined
+  }
+
   function cancel() {
     worker.postMessage({ type: 'cancel', jobId: request.jobId })
+    previewPaused = false
+    resetTimeout()
+    wake?.()
   }
 
   worker.onmessage = ({ data }: MessageEvent<TimelineDiffWorkerResponse>) => {
@@ -322,7 +345,7 @@ export function startTimelineDiffTail(
     }
     onFrames(data.range)
     received += frames.length
-    if (deadline !== undefined) deadline = performance.now() + 5000
+    if (frames.length) resetTimeout()
     wake?.()
   }
   worker.onerror = (event) => {
@@ -345,16 +368,32 @@ export function startTimelineDiffTail(
     notifyPriority() {
       wake?.()
     },
+    previewActivity(playing: boolean, seeking = false) {
+      if (closed || signal.aborted) return
+      worker.postMessage({ type: 'previewActivity', jobId: request.jobId, playing, seeking })
+      // シーク中は両形式とも待機する。再生中も復号が進む ProRes では応答期限を保つ。
+      const avc = request.input.previewPriority === 'avc'
+      if (avc && playing) resetTimeout()
+      else if (waitingSince !== undefined) {
+        const now = performance.now()
+        if (!previewPaused) timeoutMs -= Math.max(0, now - waitingSince)
+        waitingSince = playing || seeking ? now : now + TIMELINE_DIFF_PREVIEW_GRACE_MS
+      }
+      previewPaused = avc && (playing || seeking)
+      wake?.()
+    },
     async wait(shouldWait = () => true) {
-      deadline ??= performance.now() + 5000
       while (!closed && shouldWait()) {
-        const remaining = deadline - performance.now()
+        const now = performance.now()
+        const remaining = previewPaused ? Infinity : (waitingSince ??= now) + timeoutMs - now
         if (remaining <= 0) {
           fail('timeout')
           break
         }
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => fail('timeout'), remaining)
+          const timer = Number.isFinite(remaining)
+            ? setTimeout(() => fail('timeout'), remaining)
+            : undefined
           wake = () => {
             clearTimeout(timer)
             wake = undefined

@@ -60,7 +60,12 @@ interface TimelineDiffStore {
   setAreaThreshold: (threshold: number) => void
   beginAnalysis: (jobId: string, sourceFingerprint: string) => void
   resumeAnalysis: (jobId: string) => void
-  receiveOverview: (jobId: string, index: number, frame: TimelineDiffFrameScore) => void
+  receiveOverview: (
+    jobId: string,
+    index: number,
+    frame: TimelineDiffFrameScore,
+    thumbnails?: TimelineDiffRange['thumbnails'],
+  ) => void
   receiveFrames: (
     jobId: string,
     range: TimelineDiffRange,
@@ -160,14 +165,18 @@ function clampThreshold(value: number): number {
 
 function updateThumbnails(
   state: TimelineDiffStore,
-  segments: readonly TimelineDiffSegment[],
   incoming: readonly TimelineDiffThumbnail[] = [],
 ) {
   if (!state.thumbnails.size && !incoming.length) return state.thumbnails
+  // 未確定の候補も一覧と同じ上限に含め、確定後は区間の最大値だけを残す。
+  const times = new Set(state.segments.map((segment) => segment.maxDifferenceTime))
+  for (const [index, frame] of Object.entries(state.overview)) {
+    if (!state.frameTable[Number(index)]) times.add(frame.sampleTime)
+  }
   return retainTimelineDiffThumbnails(
     state.thumbnails,
     incoming,
-    new Set(segments.map((segment) => segment.maxDifferenceTime)),
+    times,
     state.displayedThumbnailTimes,
   )
 }
@@ -232,7 +241,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         return state
       }
       if (state.thumbnails.has(thumbnail.sampleTime)) return state
-      return { thumbnails: updateThumbnails(state, state.segments, [thumbnail]) }
+      return { thumbnails: updateThumbnails(state, [thumbnail]) }
     }),
 
   setResolution: (resolution) =>
@@ -267,7 +276,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       const areaThreshold = clampThreshold(threshold)
       if (areaThreshold === state.areaThreshold) return state
       const segments = buildSegments(state.frameTable, state.comparedRanges, areaThreshold)
-      return { areaThreshold, segments, thumbnails: updateThumbnails(state, segments) }
+      return { areaThreshold, segments, thumbnails: updateThumbnails({ ...state, segments }) }
     }),
 
   beginAnalysis: (jobId, sourceFingerprint) => {
@@ -306,17 +315,16 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       workerTimes: {},
     }),
 
-  receiveOverview: (jobId, index, frame) =>
-    set((state) =>
-      state.jobId === jobId && state.status === 'analyzing'
-        ? {
-            overview: {
-              ...state.overview,
-              [index]: timelineDiffScoreAtThreshold(frame, state.colorThreshold),
-            },
-          }
-        : state,
-    ),
+  receiveOverview: (jobId, index, frame, thumbnails) =>
+    set((state) => {
+      if (state.jobId !== jobId || state.status !== 'analyzing') return state
+      const overview = {
+        ...state.overview,
+        [index]: timelineDiffScoreAtThreshold(frame, state.colorThreshold),
+      }
+      if (thumbnails?.colorThreshold !== state.colorThreshold) return { overview }
+      return { overview, thumbnails: updateThumbnails({ ...state, overview }, thumbnails.entries) }
+    }),
 
   receiveFrames: (jobId, { startIndex, frames: batch, thumbnails }, totalFrames, worker = 0) =>
     set((state) => {
@@ -346,8 +354,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         frames: frameTable.flat(),
         segments,
         thumbnails: updateThumbnails(
-          state,
-          segments,
+          { ...state, frameTable, segments },
           thumbnails?.colorThreshold === state.colorThreshold ? thumbnails.entries : [],
         ),
         completedFrames,
@@ -360,7 +367,12 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   requestCancellation: (jobId) =>
     set((state) =>
       state.jobId === jobId && state.status === 'analyzing'
-        ? { status: 'cancelling', message: 'Stopping analysis…', overview: {} }
+        ? {
+            status: 'cancelling',
+            message: 'Stopping analysis…',
+            overview: {},
+            thumbnails: updateThumbnails({ ...state, overview: {} }),
+          }
         : state,
     ),
 
@@ -381,6 +393,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         message: message ?? null,
         jobId: null,
         overview: {},
+        thumbnails: updateThumbnails({ ...state, overview: {} }),
         workerTimes: {},
         progress: status === 'complete' ? 100 : state.progress,
         elapsedSeconds: status === 'complete' ? (performance.now() - state.startedAt) / 1000 : null,
