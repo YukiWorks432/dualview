@@ -379,7 +379,7 @@ function OverviewMenu(props: { samples: OverviewItem[]; total: number }) {
           <DropdownMenuItem
             key={time}
             className="justify-between gap-3 text-xs tabular-nums"
-            onClick={() => inspectTimelineDiff(time)}
+            onClick={() => inspectTimelineDiff(time, thumbnail)}
           >
             <span className={thumbnail ? 'grid gap-0.5' : 'contents'}>
               <span>{formatTime(time)}</span>

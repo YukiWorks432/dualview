@@ -1,13 +1,14 @@
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
 import { findNextTimelineDiffSegment } from './timelineDiff'
+import type { TimelineDiffThumbnail } from './timelineDiffThumbnails'
 
-export function inspectTimelineDiff(time: number) {
+export function inspectTimelineDiff(time: number, displayed?: TimelineDiffThumbnail) {
   const playback = usePlaybackStore.getState()
   if (playback.isPlaying) playback.pause()
   playback.seek(time, { exact: true })
   // 確定時に最大差分の位置が変わり、一覧用キャッシュから外れても選択時の画像を使う。
-  const thumbnail = useTimelineDiffStore.getState().thumbnails.get(time)
+  const thumbnail = useTimelineDiffStore.getState().thumbnails.get(time) ?? displayed
   useTimelineDiffStore.setState({
     previewSeek: thumbnail
       ? { revision: usePlaybackStore.getState().seekRevision, thumbnail }

@@ -745,6 +745,26 @@ test('keeps the cached A/B and mask visible until both selected frames are ready
     Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
   )
   // 先読みした時刻を選んだ後に、確定区間のピークが別の時刻に移る。
+  await prepareOverview(page)
+  await page.getByRole('option', { name: /Candidate/ }).click()
+  await expect(preview).toBeVisible()
+  await moveOverviewPeak(page)
+  await expect(page.getByRole('option', { name: /00:00.00/ })).toBeVisible()
+  await expect(preview).toContainText('00:00.37', { timeout: 1000 })
+  const list = page.getByRole('listbox')
+  await list.press('Space')
+  await expect(page.getByRole('button', { name: /Stop loop/ })).toBeVisible()
+  await expect(preview).toBeHidden()
+  await list.press('Space')
+  expect(
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      return usePlaybackStore.getState().currentTime
+    }),
+  ).toBe(0.375)
+})
+
+async function prepareOverview(page: import('@playwright/test').Page) {
   await page.evaluate(async () => {
     const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
     const store = useTimelineDiffStore.getState()
@@ -754,9 +774,11 @@ test('keeps the cached A/B and mask visible until both selected frames are ready
       colorThreshold: store.colorThreshold,
       entries: [thumbnail],
     })
+    store.receiveOverview('scan', 2, store.frames[2])
   })
-  await page.getByRole('option', { name: /Candidate/ }).click()
-  await expect(preview).toBeVisible()
+}
+
+async function moveOverviewPeak(page: import('@playwright/test').Page) {
   await page.evaluate(async () => {
     const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
     useTimelineDiffStore.getState().receiveFrames(
@@ -777,19 +799,31 @@ test('keeps the cached A/B and mask visible until both selected frames are ready
       3,
     )
   })
-  await expect(page.getByRole('option', { name: /00:00.00/ })).toBeVisible()
-  await expect(preview).toContainText('00:00.37', { timeout: 1000 })
-  const list = page.getByRole('listbox')
-  await list.press('Space')
-  await expect(page.getByRole('button', { name: /Stop loop/ })).toBeVisible()
-  await expect(preview).toBeHidden()
-  await list.press('Space')
-  expect(
-    await page.evaluate(async () => {
-      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
-      return usePlaybackStore.getState().currentTime
-    }),
-  ).toBe(0.375)
+}
+
+test('previews the image still shown in Overview if the peak moves before the click', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'difference-a.webm')
+  await uploadToTrack(page, 'Media B', 'difference-brief.webm')
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+  await prepareOverview(page)
+  await page
+    .locator('video[data-track="b"]')
+    .first()
+    .evaluate((element) =>
+      Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+    )
+  await page.getByRole('button', { name: /Overview: 1 likely/ }).click()
+  const item = page.getByRole('menuitem', { name: /00:00.37/ })
+  await expect(item.getByRole('img')).toHaveCount(3)
+  await moveOverviewPeak(page)
+  await item.click()
+  const preview = page.getByRole('status', { name: 'Cached difference preview' })
+  await expect(preview).toContainText('00:00.37', { timeout: 1500 })
+  await expect(preview.locator('img')).toHaveCount(3)
 })
 
 test('keeps the preview during a Split Screen seek and dismisses it on navigation', async ({
