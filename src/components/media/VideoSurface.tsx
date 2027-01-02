@@ -206,6 +206,8 @@ export const VideoSurface = forwardRef<VideoFrameElement, VideoSurfaceProps>(fun
       clearPresentedFrame()
       markInitialFramePosition()
       cancelPendingFrameCallback()
+      // loadeddata より先に停止中の先頭フレームが表示される場合も通知を受け取る。
+      requestNextFrame()
       onFrameReadyRef.current?.()
     }
 

@@ -524,6 +524,22 @@ async function openVideoTransitions(page: Page, sourceB: string) {
 
 test('Sequentialの切り替え終了フレームからBだけを描く', async ({ page }, info) => {
   test.slow()
+  // 先頭フレームが先に表示され、読み込み完了のイベントが遅れて届く場合も検証する。
+  await page.addInitScript(() => {
+    document.addEventListener(
+      'loadeddata',
+      (event) => {
+        const video = event.target
+        if (!event.isTrusted || !(video instanceof HTMLVideoElement) || video.dataset.track !== 'a')
+          return
+        event.stopImmediatePropagation()
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => video.dispatchEvent(new Event('loadeddata')))
+        })
+      },
+      true,
+    )
+  })
   const dialog = await openVideoTransitions(page, 'transition-blue.webm')
   await dialog.getByRole('button', { name: 'Wipe', exact: true }).click()
   await dialog.getByRole('button', { name: 'Right', exact: true }).click()
