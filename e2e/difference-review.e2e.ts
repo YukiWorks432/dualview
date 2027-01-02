@@ -437,7 +437,9 @@ test('preloads only the next two available thumbnail sets in decision order', as
   await page.evaluate(async () => {
     const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
     const store = useTimelineDiffStore.getState()
-    const image = await new OffscreenCanvas(4, 2).convertToBlob()
+    const canvas = new OffscreenCanvas(4, 2)
+    canvas.getContext('2d')!.fillRect(0, 0, 4, 2)
+    const image = await canvas.convertToBlob()
     for (const time of [2, 3, 4, 6, 8, 10])
       store.receiveThumbnail('fixture', store.colorThreshold, {
         sampleTime: time + 0.5,
@@ -451,6 +453,15 @@ test('preloads only the next two available thumbnail sets in decision order', as
   const eager = list.getByRole('option').filter({ has: page.locator('img[loading=eager]') })
   await list.getByRole('option', { name: /00:02.00/ }).click()
   await expect(eager).toHaveText([/00:06.00/, /00:10.00/])
+  await expect
+    .poll(() =>
+      eager
+        .locator('img[loading=eager]')
+        .evaluateAll(
+          (images: HTMLImageElement[]) => images.filter((image) => image.naturalWidth === 4).length,
+        ),
+    )
+    .toBe(6)
   await list.press('Shift+Enter')
   await expect(list.getByRole('option', { selected: true })).toContainText('00:06.00')
   await expect(eager).toHaveText([/00:10.00/])
