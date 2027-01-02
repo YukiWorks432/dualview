@@ -2,11 +2,16 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 
 async function start(page: Page) {
   await page.goto('/')
-  await page.waitForFunction(async () => {
-    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
-    const project = usePersistenceStore.getState()
-    return project.currentProjectId && !project.isLoading
-  })
+  // プロジェクトの初期化でテスト用の解析結果が破棄されないよう、非同期の判定結果を待つ。
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+        const project = usePersistenceStore.getState()
+        return Boolean(project.currentProjectId) && !project.isLoading
+      }),
+    )
+    .toBe(true)
   await page.evaluate(async () => {
     const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
     const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
