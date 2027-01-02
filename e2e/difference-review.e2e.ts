@@ -2,9 +2,8 @@ import { readFile } from 'node:fs/promises'
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-async function start(page: Page) {
-  await page.goto('/')
-  // プロジェクトの初期化でテスト用の解析結果が破棄されないよう、非同期の判定結果を待つ。
+async function waitForProject(page: Page) {
+  // プロジェクト作成は初期描画のあとに完了する。
   await expect
     .poll(() =>
       page.evaluate(async () => {
@@ -14,6 +13,11 @@ async function start(page: Page) {
       }),
     )
     .toBe(true)
+}
+
+async function start(page: Page) {
+  await page.goto('/')
+  await waitForProject(page)
   await page.evaluate(async () => {
     const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
     const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
@@ -371,7 +375,7 @@ test('restores a held comment after reopening the project and exports the confir
   page,
 }) => {
   await page.goto('/')
-  await expect(page.getByTitle('Open Projects', { exact: true })).toBeVisible()
+  await waitForProject(page)
   const files = await Promise.all(
     ['difference-a.webm', 'difference-brief.webm'].map(async (name) => ({
       name,
@@ -407,6 +411,7 @@ test('restores a held comment after reopening the project and exports the confir
   await expect(note).toHaveValue('  =1+2, "要確認"\nclip B')
 
   await page.reload()
+  await waitForProject(page)
   await page.getByTitle('Open Projects', { exact: true }).click()
   await page.getByRole('button', { name: 'Select project Review clips', exact: true }).click()
   await page.getByRole('button', { name: 'Open', exact: true }).click()
