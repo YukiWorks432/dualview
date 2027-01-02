@@ -164,11 +164,6 @@ export default function App() {
         runWithHistory(setLoopOut)
         break
       case 'Escape':
-        if (usePlaybackStore.getState().reviewLoop) {
-          e.preventDefault()
-          usePlaybackStore.getState().pause()
-          break
-        }
         // Clear loop region (VID-003)
         e.preventDefault()
         runWithHistory(clearLoop)

@@ -1,6 +1,8 @@
 import { useSyncedZoom } from '../../hooks/useSyncedZoom'
+import { findDisplayedClip } from '../../lib/media/timeline'
 import { cn } from '../../lib/utils'
 import { useMediaStore } from '../../stores/mediaStore'
+import { usePlaybackStore } from '../../stores/playbackStore'
 import { useProjectStore } from '../../stores/projectStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import type { SplitLayout } from '../../types'
@@ -20,8 +22,12 @@ export function SplitScreen() {
 
   const trackA = tracks.find((t) => t.type === 'a')
   const trackB = tracks.find((t) => t.type === 'b')
-  const clipA = trackA?.clips[0]
-  const clipB = trackB?.clips[0]
+  const clipA = usePlaybackStore((state) =>
+    findDisplayedClip(trackA?.clips ?? [], state.currentTime),
+  )
+  const clipB = usePlaybackStore((state) =>
+    findDisplayedClip(trackB?.clips ?? [], state.currentTime),
+  )
   // Only use video/image, not audio
   const rawMediaA = clipA ? getFile(clipA.mediaId) : null
   const rawMediaB = clipB ? getFile(clipB.mediaId) : null

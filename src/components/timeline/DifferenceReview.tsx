@@ -110,11 +110,11 @@ export function DifferenceReview() {
 
   useLayoutEffect(() => {
     if (!loop) return
-    if (!interval) usePlaybackStore.getState().pause()
-    // 解析で区間が延びたら古い範囲の再生をやめ、選んだフレームに戻す。
-    else if (interval.startTime !== loop.start || interval.endTime !== loop.end)
+    // 保留の自動解除で一覧から外れた場合も、区間の変化を優先する。
+    if (active && (active.startTime !== loop.start || active.endTime !== loop.end))
       inspectTimelineDiff(loop.time)
-  }, [loop, interval])
+    else if (!interval) usePlaybackStore.getState().pause()
+  }, [loop, active, interval])
 
   useLayoutEffect(
     () => () => {

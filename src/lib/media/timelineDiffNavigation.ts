@@ -17,12 +17,19 @@ export function inspectTimelineDiff(time: number) {
 
 export function navigateTimelineDiffHighlight(direction: 'previous' | 'next') {
   const { segments } = useTimelineDiffStore.getState()
-  const { currentTime } = usePlaybackStore.getState()
-  const segment = findNextTimelineDiffSegment(segments, currentTime, direction)
+  const { currentTime, reviewLoop } = usePlaybackStore.getState()
+  const segment = findNextTimelineDiffSegment(segments, reviewLoop?.time ?? currentTime, direction)
   if (segment) inspectTimelineDiff(segment.maxDifferenceTime)
 }
 
 export function handleTimelineDiffShortcut(event: KeyboardEvent): boolean {
+  if (event.key === 'Escape') {
+    const { reviewLoop } = usePlaybackStore.getState()
+    if (!reviewLoop) return false
+    event.preventDefault()
+    inspectTimelineDiff(reviewLoop.time)
+    return true
+  }
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
   if (event.code !== 'ArrowDown' && event.code !== 'ArrowUp') return false
   event.preventDefault()

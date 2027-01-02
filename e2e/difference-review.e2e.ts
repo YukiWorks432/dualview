@@ -298,6 +298,9 @@ test('loops just the selected interval and keeps the original loop when moving o
   await list.press('Escape')
   expect(await read()).toMatchObject({ currentTime: 8.5, isPlaying: false, loop: initial.loop })
   await loop.click()
+  await page.locator('[data-timeline-panel]').press('Escape')
+  expect(await read()).toMatchObject({ currentTime: 8.5, isPlaying: false, loop: initial.loop })
+  await loop.click()
   await receive(page, [9, 10])
   await expect(loop).toBeEnabled()
   expect(await read()).toMatchObject({ currentTime: 8.5, isPlaying: false, loop: initial.loop })
@@ -305,6 +308,29 @@ test('loops just the selected interval and keeps the original loop when moving o
   await loop.click()
   await page.getByRole('button', { name: 'Media', exact: true }).click()
   expect(await read()).toMatchObject({ isPlaying: false, loop: initial.loop })
+})
+
+test('returns to the selected frame when a longer interval leaves the held filter', async ({
+  page,
+}) => {
+  await start(page)
+  await receive(page, [8])
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  const panel = page.getByRole('region', { name: 'Difference review' })
+  await panel.getByRole('option').click()
+  await panel.getByRole('listbox').press('Shift+Enter')
+  await panel.getByRole('button', { name: 'Held 1' }).click()
+  await panel.getByRole('button', { name: /Loop ±0.5/ }).click()
+  await expect(panel.getByRole('button', { name: /Stop loop/ })).toBeVisible()
+  await receive(page, [9])
+  await expect(panel.getByRole('button', { name: 'Held 0' })).toBeVisible()
+  expect(
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      const { currentTime, isPlaying } = usePlaybackStore.getState()
+      return { currentTime, isPlaying }
+    }),
+  ).toEqual({ currentTime: 8.5, isPlaying: false })
 })
 
 test('keeps decisions when the drawer closes and confines shortcuts to the focused list', async ({

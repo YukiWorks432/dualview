@@ -1,6 +1,7 @@
 import { useLayoutEffect, type RefObject } from 'react'
 
 import { isPausedVisualFrameReady, type VideoFrameElement } from '../../lib/media/frameSource'
+import { findActiveClip } from '../../lib/media/timeline'
 import { formatTime } from '../../lib/utils'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore } from '../../stores/timelineDiffStore'
@@ -26,9 +27,7 @@ export function DifferencePreview({ container }: { container: RefObject<HTMLDivE
     const tracks = useTimelineStore.getState().tracks
     const targets = ['a', 'b'].map((track) => ({
       selector: `video[data-track="${track}"], canvas[data-track="${track}"]`,
-      clip: tracks
-        .find((item) => item.type === track)
-        ?.clips.find((item) => item.startTime <= time && time < item.endTime),
+      clip: findActiveClip(tracks.find((item) => item.type === track)?.clips ?? [], time),
     }))
     const deadline = performance.now() + 3600
     let frame: number

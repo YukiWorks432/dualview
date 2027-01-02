@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { expect, test } from '@playwright/test'
@@ -388,15 +389,26 @@ test('centers each marked change, shows source pixels and restores the manual zo
           height: 2,
         },
       })
-      const pixels = await page.evaluate(async (png) => {
-        const image = await createImageBitmap(
-          new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }),
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.keyboard.press('Shift+KeyS'),
+      ])
+      const saved = await readFile(await download.path())
+      const readBlue = (file: Buffer, x: number[]) =>
+        page.evaluate(
+          async ({ png, x }) => {
+            const image = await createImageBitmap(
+              new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }),
+            )
+            const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d')!
+            ctx.drawImage(image, 0, 0)
+            return x.map((position) => ctx.getImageData(position, image.height / 2, 1, 1).data[2])
+          },
+          { png: file.toString('base64'), x },
         )
-        const ctx = new OffscreenCanvas(40, 2).getContext('2d')!
-        ctx.drawImage(image, 0, 0)
-        return [5, 35].map((x) => ctx.getImageData(x, 0, 1, 1).data[2])
-      }, edge.toString('base64'))
-      expect(pixels).toEqual([0, 143])
+      expect(await readBlue(edge, [5, 35])).toEqual([0, 143])
+      // 保存画像は余白が #0d0d0d。中央から少し左は A の背景色。
+      expect(await readBlue(saved, [8, 880])).toEqual([13, 143])
     }
     await toolbar.getByRole('button', { name: 'Next change' }).click()
     await expect(toolbar).toContainText('2/2')

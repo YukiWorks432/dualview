@@ -275,8 +275,8 @@ export function SliderComparison() {
       // Horizontal slider - clip from left
       return {
         position: 'absolute' as const,
-        left: videoBounds.left,
-        top: videoBounds.top,
+        left: 0,
+        top: 0,
         width: (sliderPosition / 100) * videoBounds.width,
         height: videoBounds.height,
         overflow: 'hidden' as const,
@@ -285,8 +285,8 @@ export function SliderComparison() {
       // Vertical slider - clip from top
       return {
         position: 'absolute' as const,
-        left: videoBounds.left,
-        top: videoBounds.top,
+        left: 0,
+        top: 0,
         width: videoBounds.width,
         height: (sliderPosition / 100) * videoBounds.height,
         overflow: 'hidden' as const,
@@ -333,14 +333,8 @@ export function SliderComparison() {
 
       {/* 拡大中も A・B と差分枠を共通の映像範囲に収め、余白側に B を出さない。 */}
       <div
-        className="absolute inset-0"
-        style={
-          regionZoom.transform && videoBounds
-            ? {
-                clipPath: `inset(${videoBounds.top}px ${videoBounds.left}px)`,
-              }
-            : undefined
-        }
+        className="absolute"
+        style={{ ...videoBounds, overflow: regionZoom.transform ? 'hidden' : 'visible' }}
       >
         {/* Video B (background layer) - full size */}
         {/* Show mediaB, or mediaA with low opacity if only A is uploaded */}
@@ -349,10 +343,7 @@ export function SliderComparison() {
             className="absolute"
             style={{
               ...transformStyle,
-              left: videoBounds.left,
-              top: videoBounds.top,
-              width: videoBounds.width,
-              height: videoBounds.height,
+              inset: 0,
               opacity: mediaB ? 1 : mediaA ? 0.3 : 1,
             }}
           >
@@ -424,10 +415,7 @@ export function SliderComparison() {
             className="pointer-events-none absolute z-10"
             style={{
               ...transformStyle,
-              left: videoBounds.left,
-              top: videoBounds.top,
-              width: videoBounds.width,
-              height: videoBounds.height,
+              inset: 0,
             }}
           >
             <DifferenceRegionsOverlay

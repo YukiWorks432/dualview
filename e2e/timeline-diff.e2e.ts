@@ -816,6 +816,20 @@ test('keeps the preview during a Split Screen seek and dismisses it on navigatio
   await expect(preview).toContainText('00:00.37', { timeout: 1500 })
   await page.getByTitle('Go to start (Home)').click()
   await expect(preview).toBeHidden({ timeout: 1500 })
+
+  // 分割した素材の後半へ移ると、先頭クリップではなく選択位置の映像が表示される。
+  const rightId = await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    const state = useTimelineStore.getState()
+    const left = state.tracks.find((track) => track.type === 'a')!.clips[0]
+    const right = state.splitClip(left.id, 0.25)!
+    usePlaybackStore.getState().seek(0.375, { exact: true })
+    return right.id
+  })
+  const a = page.locator('video[data-track="a"]').first()
+  await expect(a).toHaveAttribute('data-frame-source-clip-id', rightId)
+  await expect(a).toHaveJSProperty('currentTime', 0.375)
 })
 
 test('shows peak thumbnails before analysis completes, seeks and clears them on replacement', async ({
