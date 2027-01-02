@@ -18,6 +18,19 @@ class TestVideo extends EventTarget {
   metadata() {
     this.dispatchEvent(new Event('loadedmetadata'))
   }
+  presented: (() => void) | null = null
+  requestVideoFrameCallback(callback: () => void) {
+    this.presented = callback
+    return 1
+  }
+  cancelVideoFrameCallback() {
+    this.presented = null
+  }
+  present() {
+    const callback = this.presented
+    this.presented = null
+    callback?.()
+  }
   frame() {
     this.dispatchEvent(new Event('seeked'))
   }
@@ -28,12 +41,14 @@ class TestVideo extends EventTarget {
 let videos: TestVideo[] = []
 let id = 0
 const idle = new Map<number, () => void>()
+const drawImage = vi.fn<CanvasRenderingContext2D['drawImage']>()
 const file = () => new File(['video'], 'clip.webm', { type: 'video/webm' })
 
 beforeEach(() => {
   clearAllFilmstripCache()
   videos = []
   idle.clear()
+  drawImage.mockClear()
   vi.useFakeTimers()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.stubGlobal('window', {
@@ -51,7 +66,7 @@ beforeEach(() => {
         return video
       }
       return {
-        getContext: () => ({ drawImage: () => {} }),
+        getContext: () => ({ drawImage }),
         toDataURL: () => 'data:image/jpeg;frame',
       }
     },
@@ -74,6 +89,69 @@ function finish(video: TestVideo) {
     callback()
   }
 }
+
+describe('4K AVCの動画要素への切り替え', () => {
+  beforeEach(() => {
+    vi.stubGlobal('VideoDecoder', class {})
+    vi.doMock('mediabunny', () => ({
+      ALL_FORMATS: [],
+      BlobSource: class {},
+      Input: class {
+        async getPrimaryVideoTrack() {
+          return { getCodec: async () => 'avc' }
+        }
+        dispose() {}
+      },
+      VideoSampleSink: class {
+        samplesAtTimestamps() {
+          throw new Error('Decoder unavailable')
+        }
+      },
+    }))
+  })
+
+  afterEach(() => {
+    vi.doUnmock('mediabunny')
+  })
+
+  async function startFallback() {
+    const result = extractFilmstrip('movie', 'blob:movie', 60, { maxFrames: 1 }, file())
+    const video = videos[0]
+    Object.assign(video, { videoWidth: 3840, videoHeight: 2160 })
+    video.currentTime = -1
+    video.metadata()
+    await vi.waitFor(() => expect(video.currentTime).toBe(0))
+    return { video, result }
+  }
+
+  it.each(['seek', 'presentation'])('%s が先でも両方が揃ってから1枚だけ記録する', async (first) => {
+    const { video, result } = await startFallback()
+    const seek = () => video.frame()
+    const present = () => video.present()
+    const [early, late] = first === 'seek' ? [seek, present] : [present, seek]
+    early()
+    expect(drawImage).not.toHaveBeenCalled()
+    late()
+    expect(drawImage).toHaveBeenCalledTimes(1)
+    for (const callback of idle.values()) callback()
+    expect((await result)?.frames.map(({ time }) => time)).toEqual([0])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['cancel', 'timeout'])('表示待ちが %s で終了した後の通知は破棄する', async (end) => {
+    const { video, result } = await startFallback()
+    video.frame()
+    const late = video.presented
+    expect(late).toBeTypeOf('function')
+    if (end === 'cancel') clearFilmstripCache('movie')
+    else await vi.advanceTimersByTimeAsync(30_000)
+    expect(await result).toBeNull()
+    expect(video.presented).toBeNull()
+    late?.()
+    expect(drawImage).not.toHaveBeenCalled()
+    expect(getCachedFilmstrip('movie')).toBeNull()
+  })
+})
 
 describe('shared filmstrip lifetimes', () => {
   it('yields to a preview seek but captures even when the preview keeps seeking', async () => {
