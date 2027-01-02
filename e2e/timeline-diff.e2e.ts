@@ -401,7 +401,7 @@ test('continues a 4K AVC comparison automatically after playback takes priority'
     usePlaybackStore.getState().play()
     startTimelineDiffAnalysis()
   })
-  await expect(actions).toContainText('Preview priority')
+  await expect(actions).toContainText('Preview priority · Scan resumes after playback')
   await page.waitForFunction(() =>
     Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-track]')).some(
       (video) => video.currentTime > 0.25,
@@ -701,6 +701,53 @@ test('keeps a one-frame change and exposes its exact interval on hover', async (
   )
   await lane.hover({ position: { x: (0.375 / 0.75) * laneWidth, y: 16 } })
   await expect(lane).toHaveAttribute('title', /0\.250–0\.500s.*100\.00%/)
+})
+
+test('keeps the cached A/B and mask visible until both selected frames are ready', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'difference-a.webm')
+  await uploadToTrack(page, 'Media B', 'difference-brief.webm')
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  const row = page.getByRole('option', { name: /00:00.25/ })
+  const preview = page.getByRole('status', { name: 'Cached difference preview' })
+  const video = page.locator('video[data-track="b"]').first()
+  // B のシークだけを保留し、A が表示されても縮小画像が残ることを確かめる。
+  await video.evaluate((element) =>
+    Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+  )
+  await row.click()
+  await expect(preview).toContainText('Preview')
+  await expect
+    .poll(() =>
+      preview.locator('img').evaluateAll((images: HTMLImageElement[]) =>
+        images.map((image) => {
+          if (!image.complete || !image.naturalWidth) return null
+          const ctx = new OffscreenCanvas(1, 1).getContext('2d')!
+          ctx.drawImage(image, 0, 0, 1, 1)
+          return ctx.getImageData(0, 0, 1, 1).data[0] > 220 ? 'white' : 'black'
+        }),
+      ),
+    )
+    .toEqual(['black', 'white', 'white'])
+  await expect(page.locator('video[data-track="a"]').first()).toHaveJSProperty('currentTime', 0.375)
+  await expect(preview).toBeVisible()
+  await video.evaluate((element) => {
+    Reflect.deleteProperty(element, 'seeking')
+    element.dispatchEvent(new Event('seeked'))
+  })
+  await expect(preview).toBeHidden({ timeout: 2000 })
+  await expect(video).toHaveJSProperty('currentTime', 0.375)
+  await video.evaluate((element) =>
+    Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+  )
+  await row.click()
+  await expect(preview).toBeVisible()
+  await page.getByTitle('Go to start (Home)').click()
+  await expect(preview).toBeHidden({ timeout: 1500 })
 })
 
 test('shows peak thumbnails before analysis completes, seeks and clears them on replacement', async ({

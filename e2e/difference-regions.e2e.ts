@@ -322,6 +322,77 @@ test('shows difference regions only while playback is paused', async ({ page }) 
 })
 
 // The displayed message must come from real analysis, not a test-supplied runtime object.
+test('centers each marked change, shows source pixels and restores the manual zoom', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  for (const track of ['A', 'B']) {
+    const data = await page.evaluate((track) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 1920
+      canvas.height = 1080
+      const context = canvas.getContext('2d')!
+      context.fillStyle = 'black'
+      context.fillRect(0, 0, 1920, 1080)
+      if (track === 'B') {
+        context.fillStyle = 'white'
+        context.fillRect(240, 230, 120, 90)
+        context.fillRect(1420, 770, 130, 70)
+      }
+      return canvas.toDataURL().split(',')[1]
+    }, track)
+    const chooser = page.waitForEvent('filechooser')
+    await page
+      .getByText('Media ' + track, { exact: true })
+      .last()
+      .click()
+    await (
+      await chooser
+    ).setFiles({ name: track + '.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') })
+  }
+  const maps = page.getByTestId('difference-regions-overlay')
+  await expect(maps.first().locator('g')).toHaveCount(2)
+  const video = page.locator('img[data-track="a"]').first()
+  const rect = maps.first().locator('g')
+  const bounds = async (target: import('@playwright/test').Locator) => {
+    const box = await target.boundingBox()
+    return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2, width: box!.width }
+  }
+  for (const mode of ['Slider', 'Side by Side']) {
+    await page.getByRole('tab', { name: mode + ' comparison mode' }).click()
+    await expect(maps).toHaveCount(mode === 'Slider' ? 1 : 2)
+    const before = await bounds(video)
+    await page.mouse.move(before.x - 40, before.y)
+    if (mode === 'Slider') await page.mouse.wheel(0, -100)
+    await expect(page.getByText('125%', { exact: true })).toBeVisible()
+    const previous = await bounds(video)
+    const initial = await bounds(rect.first())
+    await page.mouse.dblclick(initial.x, initial.y)
+    const toolbar = page.getByRole('group', { name: 'Difference zoom' })
+    await expect(toolbar).toContainText('1/2')
+    await expect
+      .poll(async () => Math.abs((await bounds(rect.first())).x - before.x))
+      .toBeLessThan(2)
+    expect((await bounds(rect.first())).width).toBeGreaterThan(initial.width)
+    await toolbar.getByRole('button', { name: 'Next change' }).click()
+    await expect(toolbar).toContainText('2/2')
+    await toolbar.getByRole('button', { name: '1:1' }).click()
+    await expect.poll(async () => Math.abs((await bounds(video)).width - 1920)).toBeLessThan(2)
+    for (const map of await maps.all()) {
+      const centered = await bounds(map.locator('g').nth(1))
+      expect(Math.abs(centered.y - before.y)).toBeLessThan(2)
+    }
+    await toolbar.getByRole('button', { name: 'Restore' }).click()
+    await expect.poll(() => bounds(video)).toEqual(previous)
+    await toolbar.getByRole('button', { name: 'Zoom to change' }).click()
+    await expect(toolbar).toContainText('1/2')
+    const point = await bounds(rect.first())
+    await page.mouse.dblclick(point.x + 15, point.y)
+    await expect.poll(() => bounds(video)).toEqual(previous)
+  }
+})
+
 test('shows the current-frame result for identical paused sources', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()

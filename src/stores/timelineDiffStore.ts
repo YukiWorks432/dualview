@@ -43,6 +43,8 @@ interface TimelineDiffStore {
   startedAt: number
   elapsedSeconds: number | null
   previewPriorityUntil: number
+  pausedForPlayback: boolean
+  previewSeek: number | null
   workerTimes: Record<number, number>
   jobId: string | null
   sourceFingerprint: string | null
@@ -229,6 +231,8 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   startedAt: 0,
   elapsedSeconds: null,
   previewPriorityUntil: 0,
+  pausedForPlayback: false,
+  previewSeek: null,
   jobId: null,
   sourceFingerprint: null,
   frameTable: [],

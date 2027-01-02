@@ -204,7 +204,7 @@ export const DifferenceThumbnails = memo(function DifferenceThumbnails({
   size = 'full',
 }: {
   thumbnail: TimelineDiffThumbnail
-  size?: 'full' | 'menu' | 'sidebar'
+  size?: 'full' | 'menu' | 'sidebar' | 'preview'
 }) {
   return (
     <span
@@ -227,10 +227,19 @@ export const DifferenceThumbnails = memo(function DifferenceThumbnails({
               return () => URL.revokeObjectURL(url)
             }}
             alt={label}
-            loading={size === 'full' ? 'eager' : 'lazy'}
-            className={cn('w-full bg-black/30 object-contain', size === 'full' ? 'h-16' : 'h-10')}
+            loading={size === 'full' || size === 'preview' ? 'eager' : 'lazy'}
+            className={cn(
+              'w-full bg-black/30 object-contain',
+              size === 'preview'
+                ? 'h-auto max-h-[22vh] rounded-sm'
+                : size === 'full'
+                  ? 'h-16'
+                  : 'h-10',
+            )}
           />
-          <span aria-hidden="true">{size !== 'full' && index === 2 ? 'Mask' : label}</span>
+          <span aria-hidden="true">
+            {size !== 'full' && size !== 'preview' && index === 2 ? 'Mask' : label}
+          </span>
         </span>
       ))}
     </span>

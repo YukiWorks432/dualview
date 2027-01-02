@@ -143,6 +143,11 @@ test('review distinguishes samples, tracks the selected frame and advances throu
     )
   await expect(list.getByRole('option')).toHaveCount(5)
   await expect(panel).toContainText('0 / 3 reviewed')
+  await expect(panel).toContainText('2 candidates')
+  await expect(panel.getByRole('progressbar', { name: 'Scan progress' })).toHaveAttribute(
+    'aria-valuenow',
+    '1',
+  )
   await list.getByRole('option', { name: /00:05\.50/ }).click()
   await expect.poll(playhead).toBe(5.5)
   await expect(panel.getByRole('button', { name: 'Review & next' })).toBeDisabled()
@@ -157,6 +162,8 @@ test('review distinguishes samples, tracks the selected frame and advances throu
   await page.keyboard.press('Enter')
   await expect.poll(playhead).toBe(12.5)
   await expect(panel).toContainText('1 / 4 reviewed')
+  await expect(panel).toContainText('1 candidate')
+  await expect(page.getByRole('button', { name: 'Open difference review' })).toContainText('1/4')
   await expect(list.getByRole('option', { name: /00:05.00/ })).toContainText('Held')
   await panel.getByRole('button', { name: 'Review & next' }).click()
   await expect.poll(playhead).toBe(2.5)
@@ -250,6 +257,51 @@ test('keeps earlier results visible when the selected candidate is scrolled out 
   await expect(first).toBeInViewport({ ratio: 1, timeout: 2000 })
 })
 
+test('loops just the selected interval and keeps the original loop when moving on', async ({
+  page,
+}) => {
+  await start(page)
+  await receive(page, [2, 8])
+  await receive(page, [5], true)
+  await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    useTimelineStore.setState({ loopRegion: { inPoint: 40, outPoint: 41 } })
+  })
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  const panel = page.getByRole('region', { name: 'Difference review' })
+  const list = panel.getByRole('listbox')
+  const loop = panel.getByRole('button', { name: /Loop ±0.5/ })
+  const read = () =>
+    page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+      const { isPlaying, currentTime, seekRevision } = usePlaybackStore.getState()
+      return { isPlaying, currentTime, seekRevision, loop: useTimelineStore.getState().loopRegion }
+    })
+  await list.getByRole('option', { name: /00:05/ }).click()
+  await expect(loop).toBeDisabled()
+  await list.press('ArrowUp')
+  expect((await read()).isPlaying).toBe(false)
+  await list.press('Space')
+  await expect(panel.getByRole('button', { name: /Stop loop/ })).toBeVisible()
+  const initial = await read()
+  expect(initial.isPlaying).toBe(true)
+  expect(initial.loop).toEqual({ inPoint: 40, outPoint: 41 })
+  await expect.poll(async () => (await read()).seekRevision).toBeGreaterThan(initial.seekRevision)
+  const wrapped = await read()
+  expect(wrapped.currentTime).toBeGreaterThanOrEqual(1.5)
+  expect(wrapped.currentTime).toBeLessThan(3.5)
+  await expect(list.getByRole('option', { selected: true })).toContainText('00:02')
+  await list.press('Enter')
+  expect(await read()).toMatchObject({ currentTime: 8.5, isPlaying: false, loop: initial.loop })
+  await loop.click()
+  await list.press('Escape')
+  expect(await read()).toMatchObject({ currentTime: 8.5, isPlaying: false, loop: initial.loop })
+  await loop.click()
+  await page.getByRole('button', { name: 'Media', exact: true }).click()
+  expect(await read()).toMatchObject({ isPlaying: false, loop: initial.loop })
+})
+
 test('keeps decisions when the drawer closes and confines shortcuts to the focused list', async ({
   page,
 }) => {
@@ -267,6 +319,9 @@ test('keeps decisions when the drawer closes and confines shortcuts to the focus
   await expect(list.getByRole('option', { selected: true })).toContainText('00:03.00')
   await panel.getByRole('button', { name: 'All', exact: true }).press('Enter')
   await expect(panel).toContainText('0 / 3 reviewed')
+  await page.getByTitle('Close Sidebar', { exact: true }).click()
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  await expect(panel.getByRole('button', { name: 'Held 1' })).toBeInViewport({ ratio: 1 })
   await page.getByTitle('Close Sidebar', { exact: true }).click()
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.getByRole('button', { name: 'Review', exact: true }).click()

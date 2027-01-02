@@ -23,6 +23,8 @@ interface PlaybackStore {
   _animationFrameId: number | null
   _lastUpdateTime: number | null
 
+  reviewLoop: { inPoint: number; outPoint: number; time: number } | null
+  playReviewLoop: (start: number, end: number, time: number) => void
   play: () => void
   pause: () => void
   togglePlay: () => void
@@ -77,7 +79,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
     Math.max(0, getLastFrameTimeBefore(get().getEffectiveDuration(), frameRate()))
 
   const activeLoop = () => {
-    const loop = useTimelineStore.getState().loopRegion
+    const loop = get().reviewLoop ?? useTimelineStore.getState().loopRegion
     if (!loop) return null
     const duration = get().getEffectiveDuration()
     const inPoint = Math.max(0, Math.min(loop.inPoint, duration))
@@ -132,6 +134,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
   }
 
   const shuttle = (direction: 1 | -1) => {
+    if (get().reviewLoop) get().pause()
     advance(performance.now())
     const state = get()
     const speed =
@@ -159,6 +162,20 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
     _animationFrameId: null,
     _lastUpdateTime: null,
 
+    // タイムラインのループやその編集履歴には一切書き込まない。
+    reviewLoop: null,
+    playReviewLoop: (start, end, time) => {
+      if (get().isExporting) return
+      const inPoint = Math.max(0, start - 0.5)
+      const outPoint = Math.min(end + 0.5, get().getEffectiveDuration())
+      if (outPoint <= inPoint) return
+      if (get().isPlaying) get().pause()
+      if (get().isShuttling) get().setSpeed(1)
+      get().seek(inPoint, { exact: true })
+      set({ reviewLoop: { inPoint, outPoint, time } })
+      get().play()
+    },
+
     play: () => {
       const state = get()
       if (state.isPlaying || state.isExporting) return
@@ -169,7 +186,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
         (state.currentTime < loop.inPoint || state.currentTime >= loop.outPoint)
       ) {
         state.seek(state.playbackDirection > 0 ? loop.inPoint : loop.outPoint - 1 / frameRate())
-      } else if (state.playbackDirection > 0 && state.currentTime >= lastFrameTime()) {
+      } else if (!loop && state.playbackDirection > 0 && state.currentTime >= lastFrameTime()) {
         state.seek(0)
       } else if (state.playbackDirection < 0 && state.currentTime <= 0) {
         state.seek(lastFrameTime())
@@ -185,7 +202,12 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
       advance(performance.now())
       const state = get()
       if (state._animationFrameId !== null) cancelAnimationFrame(state._animationFrameId)
-      publish({ isPlaying: false, _animationFrameId: null, _lastUpdateTime: null })
+      publish({
+        isPlaying: false,
+        reviewLoop: null,
+        _animationFrameId: null,
+        _lastUpdateTime: null,
+      })
       notifyUpdate()
     },
 
@@ -193,6 +215,7 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
 
     seek: (time, options) => {
       if (!Number.isFinite(time)) return
+      if (get().reviewLoop) get().pause()
       const state = get()
       const currentTime = options?.exact
         ? Math.max(0, Math.min(time, state.getEffectiveDuration()))

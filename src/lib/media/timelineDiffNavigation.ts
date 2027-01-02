@@ -6,6 +6,9 @@ export function inspectTimelineDiff(time: number) {
   const playback = usePlaybackStore.getState()
   if (playback.isPlaying) playback.pause()
   playback.seek(time, { exact: true })
+  if (useTimelineDiffStore.getState().thumbnails.has(time)) {
+    useTimelineDiffStore.setState({ previewSeek: usePlaybackStore.getState().seekRevision })
+  }
 }
 
 export function navigateTimelineDiffHighlight(direction: 'previous' | 'next') {

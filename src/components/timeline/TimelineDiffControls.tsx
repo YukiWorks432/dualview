@@ -53,7 +53,7 @@ function statusLabel(status: string): string {
   }
 }
 
-export function TimelineDiffControls() {
+export function TimelineDiffControls({ onOpenReview }: { onOpenReview: () => void }) {
   const tracks = useTimelineStore((state) => state.tracks)
   const canResume = useTimelineDiffStore((state) => state.canResume)
   const colorThreshold = useTimelineDiffStore((state) => state.colorThreshold)
@@ -75,6 +75,14 @@ export function TimelineDiffControls() {
   const areaThreshold = useTimelineDiffStore((state) => state.areaThreshold)
   const setAreaThreshold = useTimelineDiffStore((state) => state.setAreaThreshold)
   const status = useTimelineDiffStore((state) => state.status)
+  const paused = useTimelineDiffStore(
+    (state) => state.pausedForPlayback && state.previewPriorityUntil === Infinity,
+  )
+  const reviewed = useTimelineDiffStore((state) => {
+    let count = 0
+    for (const mark of state.reviewMarks.values()) if (mark === 'reviewed') count++
+    return count
+  })
   const previewActive = useTimelineDiffStore((state) => state.previewPriorityUntil === Infinity)
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore(timelineDiffProgressLabel)
@@ -134,7 +142,11 @@ export function TimelineDiffControls() {
             A/B difference
           </span>
           <span className="text-text-muted" title={message ?? undefined}>
-            {status === 'analyzing' && previewActive ? 'Preview priority' : statusLabel(status)}
+            {status === 'analyzing' && previewActive
+              ? paused
+                ? 'Preview priority · Scan resumes after playback'
+                : 'Preview priority'
+              : statusLabel(status)}
           </span>
           {showScanSummary && (
             <span className="text-text-muted">
@@ -145,7 +157,9 @@ export function TimelineDiffControls() {
                 ` · ${elapsedSeconds.toFixed(1)} s`}
             </span>
           )}
-          {status === 'analyzing' && <Loader2 className="h-3 w-3 animate-spin text-accent" />}
+          {status === 'analyzing' && !paused && (
+            <Loader2 className="h-3 w-3 animate-spin text-accent" />
+          )}
           {canResume && (
             <button
               onClick={resumeTimelineDiffAnalysis}
@@ -184,6 +198,16 @@ export function TimelineDiffControls() {
           aria-label="Highlighted interval navigation"
           className="ml-auto inline-flex shrink-0 items-center gap-1"
         >
+          {(hasHighlights || pendingLikely.length > 0) && (
+            <button
+              type="button"
+              onClick={onOpenReview}
+              aria-label="Open difference review"
+              className="surface-control ui-radius-sm inline-flex h-6 items-center gap-1 border border-accent/50 px-1.5 tabular-nums text-text-primary"
+            >
+              {hasHighlights ? `Review · ${reviewed}/${highlightCount}` : 'Start review'}
+            </button>
+          )}
           <TimelineDiffList />
           <button
             onClick={() => navigateTimelineDiffHighlight('previous')}

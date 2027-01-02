@@ -20,6 +20,7 @@ import { DifferenceRegionsOverlay } from './DifferenceRegionsOverlay'
 import { MagnifierLoupe } from './MagnifierLoupe'
 import { MetricsOverlay } from './MetricsOverlay'
 import { PixelInspector } from './PixelInspector'
+import { useRegionZoom } from './useRegionZoom'
 
 export function SideBySide() {
   if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('SideBySide')
@@ -100,8 +101,6 @@ export function SideBySide() {
     return () => clearInterval(interval)
   }, [showMetrics, setMetrics])
 
-  const transformStyle = getTransformStyle()
-
   // Refs for magnifier
   const sourceARef = (
     mediaA?.type === 'video' ? videoARef : imgARef
@@ -115,9 +114,16 @@ export function SideBySide() {
     clipA: activeClipA,
     clipB: activeClipB,
   })
+  const regionZoom = useRegionZoom(containerRef, difference, mediaA?.width)
+  const transformStyle = regionZoom.transform ?? getTransformStyle()
 
   return (
-    <div ref={containerRef} className="w-full h-full flex bg-black relative" {...containerProps}>
+    <div
+      ref={containerRef}
+      className="w-full h-full flex bg-black relative"
+      onDoubleClick={regionZoom.onDoubleClick}
+      {...(regionZoom.transform ? { onWheel: regionZoom.restore } : containerProps)}
+    >
       {/* Hidden file inputs for click-to-upload */}
       <input
         ref={fileInputRefA}
@@ -150,7 +156,8 @@ export function SideBySide() {
       />
 
       {/* Zoom indicator */}
-      {zoom > 1 && (
+      {regionZoom.controls}
+      {!regionZoom.transform && zoom > 1 && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 ui-radius-md bg-black/70 backdrop-blur-sm px-3 py-1 flex items-center gap-2">
           <span className="text-xs text-foreground font-medium">{Math.round(zoom * 100)}%</span>
           <button

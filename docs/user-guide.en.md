@@ -104,7 +104,12 @@ Wait for the full scan to finish before deciding that the videos match.
 
 Open **Review** in the sidebar to inspect differences alongside the preview. **All** shows candidates and confirmed intervals in time order. Select a row to pause at the sample or at the peak of the interval. If a thumbnail is unavailable, you can still inspect the video. Earlier results can arrive without displacing the selected row.
 
+Use **Start review** or **Review** on the timeline to open the same panel. The top bar shows scan progress. The lower bar shows reviewed and held intervals. The timeline also shows the number reviewed out of all confirmed intervals. Candidates are counted separately.
+
+When cached thumbnails are available, **Preview** shows A, B and the difference mask while both frames load. Wait for the video to check fine details. Seeking elsewhere or starting playback dismisses the preview. It also closes after about 3.6 seconds if the frames are unavailable.
+
 - With the list focused, press ↑ or ↓ to select a row. Candidates cannot be marked until the full scan reaches them.
+- Select a confirmed interval and choose **Loop ±0.5 s** or press Space in the list. Playback repeats with half a second of context on either side, clipped to the timeline. **Stop loop** or Space in the list returns to your selection. Selecting another row or closing the panel stops playback. Your normal loop points are preserved.
 - Press Enter (Review & next) or Shift+Enter (Hold) to mark the interval and move to the next unreviewed interval, wrapping around at the end. Use Reopen to undo a decision.
 - Filter by **To review** or **Held**. In Held, navigation advances to the next held interval. Green and orange marks along the bottom of the lane indicate reviewed and held intervals respectively.
 
@@ -189,6 +194,8 @@ to 1.00 in steps of 0.01. Values between steps round to the nearest step.
 `Slider` and `Side by Side` outline local A/B differences while paused. This is enabled by default and
 can be disabled. Seeking or stepping invalidates the previous result; analysis resumes once both new
 frames are ready. Playback hides the rectangles and stops this analysis path.
+
+Double-click a rectangle to center and enlarge it, or choose **Zoom to change** to start with the first one. Use the arrows to move between changes. **1:1** shows one source pixel of A per CSS pixel. Double-click again or choose **Restore** to return to your manual zoom and position.
 
 The detector uses the timeline analysis's pixel semantics and groups connected changed pixels into
 rectangles. Sensitivity, small-region filtering, and automatic/full common-resolution analysis are

@@ -16,6 +16,7 @@ import { useProjectStore } from '../../stores/projectStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { VideoSurface } from '../media/VideoSurface'
 import { DifferenceRegionsOverlay } from './DifferenceRegionsOverlay'
+import { useRegionZoom } from './useRegionZoom'
 
 interface VideoBounds {
   left: number
@@ -254,7 +255,8 @@ export function SliderComparison() {
   }, [isDragging, handleMouseMove, handleTouchMove])
 
   const isVertical = sliderOrientation === 'vertical'
-  const transformStyle = getTransformStyle()
+  const regionZoom = useRegionZoom(containerRef, difference, mediaA?.width)
+  const transformStyle = regionZoom.transform ?? getTransformStyle()
 
   useKeyboardShortcuts('slider', (e) => {
     if (!isPlainShortcut(e)) return
@@ -309,10 +311,12 @@ export function SliderComparison() {
     <div
       ref={containerRef}
       className="relative w-full h-full bg-black overflow-hidden select-none"
-      onWheel={containerProps.onWheel}
+      onDoubleClick={regionZoom.onDoubleClick}
+      onWheel={regionZoom.transform ? regionZoom.restore : containerProps.onWheel}
     >
       {/* Zoom indicator (IMG-002) */}
-      {zoom > 1 && (
+      {regionZoom.controls}
+      {!regionZoom.transform && zoom > 1 && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 ui-radius-md bg-black/70 backdrop-blur-sm px-3 py-1 flex items-center gap-2">
           <span className="text-xs text-foreground font-medium">{Math.round(zoom * 100)}%</span>
           <button
@@ -372,12 +376,12 @@ export function SliderComparison() {
         <div
           style={{
             ...clipperStyle,
-            ...transformStyle,
+            ...(!regionZoom.transform && transformStyle),
             transformOrigin: `${videoBounds.width / 2}px ${videoBounds.height / 2}px`,
             opacity: mediaA ? 1 : mediaB ? 0.3 : 1,
           }}
         >
-          <div style={clippedMediaStyle}>
+          <div style={{ ...clippedMediaStyle, ...regionZoom.transform }}>
             {mediaA || mediaB ? (
               (mediaA || mediaB)!.type === 'video' ? (
                 <VideoSurface

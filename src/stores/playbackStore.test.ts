@@ -167,6 +167,32 @@ describe('shared playback transport', () => {
     },
   )
 
+  it('loops a review with half a second of context without touching the saved loop', () => {
+    const loopRegion = { inPoint: 1, outPoint: 2 }
+    timeline.setState({ loopRegion })
+    playback.getState().playReviewLoop(5, 6, 5.25)
+    expect(playback.getState().currentTime).toBe(4.5)
+    advanceBy(2100)
+    expect(playback.getState().currentTime).toBeCloseTo(4.6)
+    expect(timeline.getState().loopRegion).toBe(loopRegion)
+    playback.getState().pause()
+    playback.getState().play()
+    expect(playback.getState().currentTime).toBe(1)
+  })
+
+  it.each([
+    [0, 1, 0],
+    [9, 10, 8.5],
+  ])('clips review playback to the timeline at %s', (start, end, first) => {
+    playback.getState().playReviewLoop(start, end, start)
+    expect(playback.getState().currentTime).toBe(first)
+    advanceBy(1600)
+    expect(playback.getState().currentTime).toBeCloseTo(first + 0.1)
+    playback.getState().seek(4)
+    advanceBy(2500)
+    expect(playback.getState()).toMatchObject({ currentTime: 4, isPlaying: false })
+  })
+
   it('wraps a loop ending at the content boundary instead of sticking on the last frame', () => {
     timeline.setState({ duration: 10, loopRegion: { inPoint: 9, outPoint: 10 } })
     playback.getState().seek(9.9)

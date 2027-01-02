@@ -55,6 +55,7 @@ function notifyPreviewActivity(playing: boolean) {
   const seeking = !playing && activeJob.previewPriority === 'avc' && typeof previewSeek === 'number'
   if (useTimelineDiffStore.getState().jobId === activeJob.jobId) {
     useTimelineDiffStore.setState({
+      pausedForPlayback: playing && activeJob.previewPriority === 'avc',
       previewPriorityUntil:
         playing || seeking ? Infinity : performance.now() + TIMELINE_DIFF_PREVIEW_GRACE_MS,
     })
