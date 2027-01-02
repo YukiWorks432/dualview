@@ -121,7 +121,6 @@ export function SideBySide() {
     <div
       ref={containerRef}
       className="w-full h-full flex bg-black relative"
-      onDoubleClick={regionZoom.onDoubleClick}
       {...(regionZoom.transform ? { onWheel: regionZoom.restore } : containerProps)}
     >
       {/* Hidden file inputs for click-to-upload */}
@@ -179,6 +178,7 @@ export function SideBySide() {
           isDragOverA && 'ring-2 ring-inset ring-compare-a bg-compare-a/10',
         )}
         {...dropZonePropsA}
+        onDoubleClick={regionZoom.onDoubleClick}
       >
         <div className="relative w-full h-full" style={transformStyle}>
           {mediaA ? (
@@ -261,6 +261,7 @@ export function SideBySide() {
           isDragOverB && 'ring-2 ring-inset ring-compare-b bg-compare-b/10',
         )}
         {...dropZonePropsB}
+        onDoubleClick={regionZoom.onDoubleClick}
       >
         <div className="relative w-full h-full" style={transformStyle}>
           {mediaB ? (

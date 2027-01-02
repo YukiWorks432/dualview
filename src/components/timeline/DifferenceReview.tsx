@@ -109,7 +109,11 @@ export function DifferenceReview() {
   }, [activeId, selected, filter, time, rows.length])
 
   useLayoutEffect(() => {
-    if (loop && !interval) usePlaybackStore.getState().pause()
+    if (!loop) return
+    if (!interval) usePlaybackStore.getState().pause()
+    // 解析で区間が延びたら古い範囲の再生をやめ、選んだフレームに戻す。
+    else if (interval.startTime !== loop.start || interval.endTime !== loop.end)
+      inspectTimelineDiff(loop.time)
   }, [loop, interval])
 
   useLayoutEffect(

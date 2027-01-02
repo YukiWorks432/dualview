@@ -744,8 +744,41 @@ test('keeps the cached A/B and mask visible until both selected frames are ready
   await video.evaluate((element) =>
     Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
   )
-  await row.click()
+  // 先読みした時刻を選んだ後に、確定区間のピークが別の時刻に移る。
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    const store = useTimelineDiffStore.getState()
+    const thumbnail = store.thumbnails.get(0.375)!
+    store.beginAnalysis('scan', 'candidate')
+    store.receiveOverview('scan', 1, store.frames[1], {
+      colorThreshold: store.colorThreshold,
+      entries: [thumbnail],
+    })
+  })
+  await page.getByRole('option', { name: /Candidate/ }).click()
   await expect(preview).toBeVisible()
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineDiffStore.getState().receiveFrames(
+      'scan',
+      {
+        startIndex: 0,
+        frames: [
+          { startTime: 0, endTime: 0.25, sampleTime: 0.125, differenceRate: 1, status: 'compared' },
+          {
+            startTime: 0.25,
+            endTime: 0.5,
+            sampleTime: 0.375,
+            differenceRate: 0.5,
+            status: 'compared',
+          },
+        ],
+      },
+      3,
+    )
+  })
+  await expect(page.getByRole('option', { name: /00:00.00/ })).toBeVisible()
+  await expect(preview).toContainText('00:00.37', { timeout: 1000 })
   await page.getByTitle('Go to start (Home)').click()
   await expect(preview).toBeHidden({ timeout: 1500 })
 })

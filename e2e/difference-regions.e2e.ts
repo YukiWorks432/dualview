@@ -337,8 +337,8 @@ test('centers each marked change, shows source pixels and restores the manual zo
       context.fillRect(0, 0, 1920, 1080)
       if (track === 'B') {
         context.fillStyle = 'white'
-        context.fillRect(240, 230, 120, 90)
-        context.fillRect(1420, 770, 130, 70)
+        context.fillRect(516, 405, 120, 90)
+        context.fillRect(1476, 405, 120, 90)
       }
       return canvas.toDataURL().split(',')[1]
     }, track)
@@ -391,6 +391,20 @@ test('centers each marked change, shows source pixels and restores the manual zo
     await page.mouse.dblclick(point.x + 15, point.y)
     await expect.poll(() => bounds(video)).toEqual(previous)
   }
+
+  // 右の 30% の枠と、左の表示範囲外にある 80% の枠が画面上で重なる。
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    useProjectStore.getState().setZoom(2)
+  })
+  await expect(page.getByText('200%', { exact: true })).toBeVisible()
+  const visible = await bounds(maps.last().locator('g').first())
+  const clipped = await bounds(rect.last())
+  expect(Math.abs(visible.x - clipped.x)).toBeLessThan(6)
+  await page.mouse.dblclick(visible.x, visible.y)
+  await expect(page.getByRole('group', { name: 'Difference zoom' })).toContainText('1/2', {
+    timeout: 1500,
+  })
 })
 
 test('shows the current-frame result for identical paused sources', async ({ page }) => {

@@ -22,16 +22,16 @@ export function useRegionZoom(
   const region = active && regions[active.index]
 
   useLayoutEffect(() => {
-    if (!selection) return
+    if (!active) return
     const map = container.current?.querySelector<SVGSVGElement>('svg[data-region-map]')
-    if (!map || !active) return
+    if (!map) return
     // SVG の余白を除いた拡大前の映像幅。左右に並べた場合は片側の幅を使う。
     const measure = () => setWidth(Math.min(map.clientWidth, map.clientHeight * aspectRatio))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(map)
     return () => observer.disconnect()
-  }, [container, selection, active, aspectRatio])
+  }, [container, active, aspectRatio])
 
   function onDoubleClick(event: MouseEvent<HTMLDivElement>) {
     if (event.target instanceof Element && event.target.closest('button')) return
@@ -39,19 +39,15 @@ export function useRegionZoom(
       select(null)
       return
     }
-    for (const map of event.currentTarget.querySelectorAll<SVGSVGElement>('svg[data-region-map]')) {
-      const matrix = map.getScreenCTM()
-      if (!matrix) continue
-      const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
-      const x = point.x / aspectRatio
-      const index = regions.findIndex(
-        (r) => x >= r.x && x <= r.x + r.width && point.y >= r.y && point.y <= r.y + r.height,
-      )
-      if (index !== -1) {
-        select({ regions, index, actualSize: false })
-        return
-      }
-    }
+    const map = event.currentTarget.querySelector<SVGSVGElement>('svg[data-region-map]')
+    const matrix = map?.getScreenCTM()
+    if (!matrix) return
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+    const x = point.x / aspectRatio
+    const index = regions.findIndex(
+      (r) => x >= r.x && x <= r.x + r.width && point.y >= r.y && point.y <= r.y + r.height,
+    )
+    if (index !== -1) select({ regions, index, actualSize: false })
   }
 
   let transform

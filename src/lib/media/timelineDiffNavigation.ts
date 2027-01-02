@@ -6,9 +6,13 @@ export function inspectTimelineDiff(time: number) {
   const playback = usePlaybackStore.getState()
   if (playback.isPlaying) playback.pause()
   playback.seek(time, { exact: true })
-  if (useTimelineDiffStore.getState().thumbnails.has(time)) {
-    useTimelineDiffStore.setState({ previewSeek: usePlaybackStore.getState().seekRevision })
-  }
+  // 確定時に最大差分の位置が変わり、一覧用キャッシュから外れても選択時の画像を使う。
+  const thumbnail = useTimelineDiffStore.getState().thumbnails.get(time)
+  useTimelineDiffStore.setState({
+    previewSeek: thumbnail
+      ? { revision: usePlaybackStore.getState().seekRevision, thumbnail }
+      : null,
+  })
 }
 
 export function navigateTimelineDiffHighlight(direction: 'previous' | 'next') {

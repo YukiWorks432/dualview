@@ -109,7 +109,7 @@ Use **Start review** or **Review** on the timeline to open the same panel. The t
 When cached thumbnails are available, **Preview** shows A, B and the difference mask while both frames load. Wait for the video to check fine details. Seeking elsewhere or starting playback dismisses the preview. It also closes after about 3.6 seconds if the frames are unavailable.
 
 - With the list focused, press ↑ or ↓ to select a row. Candidates cannot be marked until the full scan reaches them.
-- Select a confirmed interval and choose **Loop ±0.5 s** or press Space in the list. Playback repeats with half a second of context on either side, clipped to the timeline. **Stop loop** or Space in the list returns to your selection. Selecting another row or closing the panel stops playback. Your normal loop points are preserved.
+- Select a confirmed interval and choose **Loop ±0.5 s** or press Space in the list. Playback repeats with half a second of context on either side, clipped to the timeline. **Stop loop** or Space in the list returns to your selection. Selecting another row or closing the panel stops playback. If the scan changes the interval boundaries, playback stops and returns to the selected frame. Your normal loop points are preserved.
 - Press Enter (Review & next) or Shift+Enter (Hold) to mark the interval and move to the next unreviewed interval, wrapping around at the end. Use Reopen to undo a decision.
 - Filter by **To review** or **Held**. In Held, navigation advances to the next held interval. Green and orange marks along the bottom of the lane indicate reviewed and held intervals respectively.
 

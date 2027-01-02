@@ -23,7 +23,7 @@ interface PlaybackStore {
   _animationFrameId: number | null
   _lastUpdateTime: number | null
 
-  reviewLoop: { inPoint: number; outPoint: number; time: number } | null
+  reviewLoop: { start: number; end: number; time: number } | null
   playReviewLoop: (start: number, end: number, time: number) => void
   play: () => void
   pause: () => void
@@ -78,8 +78,10 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
   const lastFrameTime = () =>
     Math.max(0, getLastFrameTimeBefore(get().getEffectiveDuration(), frameRate()))
 
-  const activeLoop = () => {
-    const loop = get().reviewLoop ?? useTimelineStore.getState().loopRegion
+  const activeLoop = (review = get().reviewLoop) => {
+    const loop = review
+      ? { inPoint: review.start - 0.5, outPoint: review.end + 0.5 }
+      : useTimelineStore.getState().loopRegion
     if (!loop) return null
     const duration = get().getEffectiveDuration()
     const inPoint = Math.max(0, Math.min(loop.inPoint, duration))
@@ -166,13 +168,13 @@ export const usePlaybackStore: PlaybackHook = create<PlaybackStore>((set, get) =
     reviewLoop: null,
     playReviewLoop: (start, end, time) => {
       if (get().isExporting) return
-      const inPoint = Math.max(0, start - 0.5)
-      const outPoint = Math.min(end + 0.5, get().getEffectiveDuration())
-      if (outPoint <= inPoint) return
+      const reviewLoop = { start, end, time }
+      const loop = activeLoop(reviewLoop)
+      if (!loop) return
       if (get().isPlaying) get().pause()
       if (get().isShuttling) get().setSpeed(1)
-      get().seek(inPoint, { exact: true })
-      set({ reviewLoop: { inPoint, outPoint, time } })
+      get().seek(loop.inPoint, { exact: true })
+      set({ reviewLoop })
       get().play()
     },
 

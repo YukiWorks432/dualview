@@ -8,26 +8,20 @@ import { useTimelineStore } from '../../stores/timelineStore'
 import { DifferenceThumbnails } from '../timeline/TimelineDiffList'
 
 export function DifferencePreview({ container }: { container: RefObject<HTMLDivElement | null> }) {
-  const revision = useTimelineDiffStore((state) => state.previewSeek)
+  const preview = useTimelineDiffStore((state) => state.previewSeek)
   const time = usePlaybackStore((state) =>
-    state.seekRevision === revision && !state.isPlaying && !state.isExporting
+    state.seekRevision === preview?.revision && !state.isPlaying && !state.isExporting
       ? state.currentTime
       : null,
   )
-  const thumbnail = useTimelineDiffStore((state) =>
-    time === null ? undefined : state.thumbnails.get(time),
-  )
 
   useLayoutEffect(() => {
-    if (revision === null) return
+    if (!preview) return
     const finish = () => {
-      if (useTimelineDiffStore.getState().previewSeek === revision)
+      if (useTimelineDiffStore.getState().previewSeek === preview)
         useTimelineDiffStore.setState({ previewSeek: null })
     }
-    if (!thumbnail || time === null) {
-      finish()
-      return
-    }
+    if (time === null) return finish()
 
     const tracks = useTimelineStore.getState().tracks
     const targets = ['a', 'b'].map((track) => ({
@@ -51,9 +45,10 @@ export function DifferencePreview({ container }: { container: RefObject<HTMLDivE
     }
     check()
     return () => cancelAnimationFrame(frame)
-  }, [container, revision, thumbnail, time])
+  }, [container, preview, time])
 
-  if (!thumbnail) return null
+  if (!preview || time === null) return null
+  const { thumbnail } = preview
   return (
     <div className="pointer-events-none absolute inset-0 z-40 grid place-items-center bg-black/75 p-3">
       <div
