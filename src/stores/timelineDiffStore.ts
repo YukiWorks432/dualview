@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import {
   appendTimelineDiffSegments,
   buildTimelineDiffSegments,
+  findTimelineDiffSegmentAtTime,
   timelineDiffScoreAtThreshold,
   type TimelineDiffFrameScore,
   type TimelineDiffSegment,
@@ -25,7 +26,11 @@ export type TimelineDiffAnalysisStatus =
   | 'unsupported'
   | 'error'
 
+export type ReviewMark = 'reviewed' | 'held'
+
 interface TimelineDiffStore {
+  reviewMarks: ReadonlyMap<number, ReviewMark>
+  markInterval: (interval: TimelineDiffSegment, mark: ReviewMark | null) => void
   canResume: boolean
   colorThreshold: number
   areaThreshold: number
@@ -203,6 +208,7 @@ function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffRes
           comparedRanges: [],
           frames: [],
           segments: [],
+          reviewMarks: new Map(),
           thumbnails: emptyThumbnails,
           workerTimes: {},
         }
@@ -233,6 +239,18 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   thumbnails: emptyThumbnails,
   workerTimes: {},
 
+  reviewMarks: new Map(),
+  markInterval: (interval, mark) =>
+    set((state) => {
+      const current = findTimelineDiffSegmentAtTime(state.segments, interval.startTime)
+      if (current?.startTime !== interval.startTime || current.endTime !== interval.endTime)
+        return state
+      const marks = new Map(state.reviewMarks)
+      if (mark) marks.set(interval.startTime, mark)
+      else marks.delete(interval.startTime)
+      return { reviewMarks: marks }
+    }),
+
   displayedThumbnailTimes: new Set(),
   setDisplayedThumbnailTimes: (times) => set({ displayedThumbnailTimes: new Set(times) }),
   receiveThumbnail: (fingerprint, colorThreshold, thumbnail) =>
@@ -258,6 +276,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       )
       return {
         colorThreshold,
+        reviewMarks: new Map(),
         thumbnails: emptyThumbnails,
         frameTable,
         overview: Object.fromEntries(
@@ -276,7 +295,12 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       const areaThreshold = clampThreshold(threshold)
       if (areaThreshold === state.areaThreshold) return state
       const segments = buildSegments(state.frameTable, state.comparedRanges, areaThreshold)
-      return { areaThreshold, segments, thumbnails: updateThumbnails({ ...state, segments }) }
+      return {
+        areaThreshold,
+        segments,
+        reviewMarks: new Map(),
+        thumbnails: updateThumbnails({ ...state, segments }),
+      }
     }),
 
   beginAnalysis: (jobId, sourceFingerprint) => {
@@ -292,6 +316,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       elapsedSeconds: null,
       previewPriorityUntil: 0,
       jobId,
+      reviewMarks: new Map(),
       sourceFingerprint,
       frameTable: [],
       overview: {},
@@ -348,7 +373,19 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
               state.areaThreshold,
             )
           : buildSegments(frameTable, comparedRanges, state.areaThreshold)
+      // 前後からの解析で区間が延びたり結合した場合は、未確認の映像を含む。
+      let reviewMarks = state.reviewMarks
+      if (reviewMarks.size) {
+        const retained = new Map(reviewMarks)
+        for (const start of reviewMarks.keys()) {
+          const old = findTimelineDiffSegmentAtTime(state.segments, start)
+          const next = findTimelineDiffSegmentAtTime(segments, start)
+          if (next?.startTime !== start || next.endTime !== old?.endTime) retained.delete(start)
+        }
+        if (retained.size !== reviewMarks.size) reviewMarks = retained
+      }
       return {
+        reviewMarks,
         frameTable,
         comparedRanges,
         frames: frameTable.flat(),
@@ -414,6 +451,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         totalFrames: 0,
         jobId: null,
         sourceFingerprint: null,
+        reviewMarks: new Map(),
         frameTable: [],
         overview: {},
         comparedRanges: [],
@@ -437,6 +475,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       )
       return {
         ...result,
+        reviewMarks: new Map(),
         overview: {},
         thumbnails: emptyThumbnails,
         frameTable,

@@ -304,6 +304,8 @@ export function TimelineDiffControls() {
             <DialogTitle className="mb-3 text-sm">Difference lane legend</DialogTitle>
             <span className="flex flex-wrap items-center gap-1 text-text-muted">
               <i className="h-2 w-2 bg-[#ff6974]" /> Diff
+              <i className="ml-1 h-1 w-2 bg-emerald-300" /> Reviewed
+              <i className="ml-1 h-2 w-1 bg-orange-300" /> Held
               <i className="ml-1 h-2 w-2 bg-[#e6a23c]" /> Gap
               <i className="ml-1 h-2 w-2 bg-[#a78bfa]" /> Unsupported
               <i className="ml-1 h-2 w-2 bg-[#f87171]" /> Error
@@ -359,7 +361,7 @@ function OverviewMenu(props: { samples: OverviewItem[]; total: number }) {
               <span>{formatTime(time)}</span>
               <span className="text-amber-300">{formatDifferenceRate(rate, 2)}</span>
             </span>
-            {thumbnail && <DifferenceThumbnails thumbnail={thumbnail} compact />}
+            {thumbnail && <DifferenceThumbnails thumbnail={thumbnail} size="menu" />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

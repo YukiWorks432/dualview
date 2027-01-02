@@ -91,6 +91,7 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
   const frames = useTimelineDiffStore((state) => state.frames)
   const frameTable = useTimelineDiffStore((state) => state.frameTable)
   const overview = useTimelineDiffStore((state) => state.overview)
+  const reviews = useTimelineDiffStore((state) => state.reviewMarks)
   const segments = useTimelineDiffStore((state) => state.segments)
   const workerTimes = useTimelineDiffStore((state) => state.workerTimes)
 
@@ -310,6 +311,26 @@ export function TimelineDiffLane({ duration, pixelsPerSecond }: TimelineDiffLane
         aria-label="Read-only A/B difference lane. Click to seek the shared timeline."
         title={hoverTitle}
       />
+      {reviews.size > 0 &&
+        segments.map((segment) => {
+          const mark = reviews.get(segment.startTime)
+          if (!mark) return null
+          return (
+            <span
+              key={segment.startTime}
+              aria-hidden="true"
+              className={
+                mark === 'held'
+                  ? 'pointer-events-none absolute bottom-0 h-2.5 rounded-t-sm bg-orange-300'
+                  : 'pointer-events-none absolute bottom-0 h-1 bg-emerald-300'
+              }
+              style={{
+                left: segment.startTime * pixelsPerSecond,
+                width: Math.max(2, (segment.endTime - segment.startTime) * pixelsPerSecond),
+              }}
+            />
+          )
+        })}
       {pendingOverview.map(([index, frame]) => {
         const likely = isHighlighted(frame, areaThreshold)
         return (

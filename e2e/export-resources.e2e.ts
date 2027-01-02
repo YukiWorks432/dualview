@@ -513,6 +513,23 @@ async function openVideoTransitions(page: Page, sourceB: string) {
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()
   await upload(page, 'A', path.join(process.cwd(), 'e2e/fixtures/transition-red.webm'))
   await upload(page, 'B', path.join(process.cwd(), 'e2e/fixtures', sourceB))
+  // B の取り込み中は両側に A が表示される。別々の素材の先頭フレームが揃うまで待つ。
+  await page.waitForFunction(
+    () => {
+      const presentedMedia = (track: string) => {
+        const video = document.querySelector<HTMLVideoElement>(`video[data-track="${track}"]`)
+        if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
+        const { frameReady, frameSourceMediaId, framePresentedMediaId } = video.dataset
+        if (frameReady === 'true' && frameSourceMediaId === framePresentedMediaId)
+          return frameSourceMediaId
+      }
+      const a = presentedMedia('a')
+      const b = presentedMedia('b')
+      return Boolean(a && b && a !== b)
+    },
+    undefined,
+    { timeout: 60_000 },
+  )
   await page.getByTitle('Export (E)').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('tab', { name: 'FX', exact: true }).click()
@@ -521,6 +538,22 @@ async function openVideoTransitions(page: Page, sourceB: string) {
 
 test('Sequentialの切り替え終了フレームからBだけを描く', async ({ page }, info) => {
   test.slow()
+  // 先頭フレームが先に表示され、読み込み完了のイベントが遅れて届く場合も検証する。
+  await page.addInitScript(() => {
+    document.addEventListener(
+      'loadeddata',
+      (event) => {
+        const video = event.target
+        if (!event.isTrusted || !(video instanceof HTMLVideoElement) || video.dataset.track !== 'a')
+          return
+        event.stopImmediatePropagation()
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => video.dispatchEvent(new Event('loadeddata')))
+        })
+      },
+      true,
+    )
+  })
   const dialog = await openVideoTransitions(page, 'transition-blue.webm')
   await dialog.getByRole('button', { name: 'Wipe', exact: true }).click()
   await dialog.getByRole('button', { name: 'Right', exact: true }).click()
