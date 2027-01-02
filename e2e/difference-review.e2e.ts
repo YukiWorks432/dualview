@@ -61,6 +61,51 @@ test('keeps a selected result in the same slot while earlier intervals arrive', 
   await expect(dialog).toBeHidden()
 })
 
+test('keeps the focused result when the previewed candidate is confirmed on another page', async ({
+  page,
+}) => {
+  await start(page)
+  await receive(page, [1, 3, 5, 7, 9, 11, 13, 15])
+  await receive(page, [290], true)
+  await page.getByRole('button', { name: 'Review', exact: true }).click()
+  await page.getByRole('option', { name: /04:50\.50/ }).click()
+  await page.getByRole('button', { name: 'Difference list' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Difference list' })
+  const first = dialog.getByRole('button', { name: /Start 1\.000 s/ })
+  await first.focus()
+  await expect(first).toBeFocused()
+  await receive(page, [290])
+  await expect(dialog.getByRole('status')).toContainText('9 highlighted intervals')
+  await expect(first).toBeFocused({ timeout: 2000 })
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeHidden()
+  expect(
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      return usePlaybackStore.getState().currentTime
+    }),
+  ).toBe(1.5)
+})
+
+test('pins the row reached by Tab even when its start time changes', async ({ page }) => {
+  await start(page)
+  await receive(page, [10, 20, 30, 40, 50, 60, 70, 80])
+  await page.getByRole('button', { name: 'Next highlighted interval' }).click()
+  await page.getByRole('button', { name: 'Difference list' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Difference list' })
+  const slot = dialog.getByRole('listitem').nth(1).getByRole('button')
+  await expect(dialog.getByRole('listitem').first().getByRole('button')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(slot).toBeFocused()
+  await expect(slot).toContainText('Start 20.000 s')
+  await receive(page, [1, 3, 5, 7, 12, 14, 16, 18, 19])
+  await expect(slot).toContainText('Start 18.000 s', { timeout: 2000 })
+  await expect(slot).toContainText('Duration 3.000 s')
+  await expect(slot).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeHidden()
+})
+
 test('shows earlier results even if all intervals fit on one page', async ({ page }) => {
   await start(page)
   await receive(page, [290])

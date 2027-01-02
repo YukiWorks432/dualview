@@ -54,20 +54,21 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
   const message = useTimelineDiffStore((state) => state.message)
   const [selectedTime] = useState(() => usePlaybackStore.getState().currentTime)
   const selected = findTimelineDiffSegmentAtTime(segments, selectedTime)
-  // ページ番号を固定すると、手前に結果が届くたびに確認中の行が押し出される。
+  // 開いた時点で未確定の再生位置は、後から解析されてもページの基準にしない。
   const [anchor, setAnchor] = useState(() => ({
-    time: selectedTime,
+    time: (selected ?? segments[0])?.startTime,
     slot: selected ? segments.indexOf(selected) % pageSize : 0,
   }))
   const list = useRef<HTMLOListElement>(null)
   const changedPage = useRef(false)
   const lastPage = Math.max(0, Math.ceil(segments.length / pageSize) - 1)
-  const pinned = findTimelineDiffSegmentAtTime(segments, anchor.time)
+  const pinned =
+    anchor.time === undefined ? null : findTimelineDiffSegmentAtTime(segments, anchor.time)
   const first = pinned ? Math.max(0, segments.indexOf(pinned) - anchor.slot) : 0
   const rows = segments.slice(first, first + pageSize)
   const turnPage = (index: number) => {
     changedPage.current = true
-    setAnchor({ time: segments[index].maxDifferenceTime, slot: 0 })
+    setAnchor({ time: segments[index].startTime, slot: 0 })
   }
   const timeKey = rows.map((segment) => segment.maxDifferenceTime).join(',')
   const [unavailable, setUnavailable] = useState<{ key: string; times: number[] }>()
@@ -128,16 +129,20 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
           aria-label="Highlighted intervals"
           className="min-h-0 space-y-2 overflow-y-auto pr-1"
         >
-          {rows.map((segment) => {
+          {rows.map((segment, slot) => {
             const time = segment.maxDifferenceTime
             const thumbnail = thumbnails.get(time)
             const failed = unavailable?.key === requestKey && unavailable.times.includes(time)
             return (
-              <li key={segment === pinned ? 'pinned' : segment.startTime}>
+              <li key={segment === pinned ? anchor.time : segment.startTime}>
                 <button
                   type="button"
                   className="surface-control ui-radius-sm flex w-full flex-col gap-2 border p-2 text-left text-xs text-text-primary hover:bg-surface-hover aria-current:border-accent"
                   aria-current={segment === selected || undefined}
+                  onFocus={() => {
+                    // 結合で開始時刻が変わっても、操作中の行の位置とキーを保つ。
+                    if (segment !== pinned) setAnchor({ time: segment.startTime, slot })
+                  }}
                   onClick={() => {
                     inspectTimelineDiff(time)
                     onSelect()
