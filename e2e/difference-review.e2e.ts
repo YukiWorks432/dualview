@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 async function start(page: Page) {
   await page.goto('/')
@@ -122,15 +122,20 @@ test('review distinguishes samples, tracks the selected frame and advances throu
   await expect(active).toContainText('00:05.00')
 })
 
-test('preview remains visible when results earlier than the current selection arrive', async ({
-  page,
-}) => {
+async function selectLateCandidate(page: Page) {
   await start(page)
   await receive(page, [290], true)
   await page.getByRole('button', { name: 'Review', exact: true }).click()
   const list = page.getByRole('listbox', { name: 'Review differences' })
   const active = list.getByRole('option', { selected: true })
   await list.getByRole('option').click()
+  return { list, active }
+}
+
+test('preview remains visible when results earlier than the current selection arrive', async ({
+  page,
+}) => {
+  const { list, active } = await selectLateCandidate(page)
   await expect(active).toContainText('Candidate')
   const top = (await active.boundingBox())!.y
   await receive(page, [1])
@@ -146,26 +151,29 @@ test('preview remains visible when results earlier than the current selection ar
   await expect(active).toBeInViewport({ ratio: 1 })
 })
 
+async function scrollUp(list: Locator, pixels: number | 'top') {
+  await list.evaluate(async (el, amount) => {
+    const scrolled = new Promise<void>((resolve) => {
+      el.addEventListener('scroll', () => resolve(), { once: true })
+    })
+    el.scrollTop = amount === 'top' ? 0 : el.scrollTop - amount
+    await scrolled
+  }, pixels)
+}
+
 for (const scroll of [0, 150]) {
   test(`preserves selection after scrolling ${scroll}px when earlier samples merge`, async ({
     page,
   }) => {
-    await start(page)
-    await receive(page, [290], true)
-    await page.getByRole('button', { name: 'Review', exact: true }).click()
-    const list = page.getByRole('listbox', { name: 'Review differences' })
-    const active = list.getByRole('option', { selected: true })
-    await list.getByRole('option').click()
+    const { list, active } = await selectLateCandidate(page)
     const top = (await active.boundingBox())!.y
     const earlier = [1, 2, 3, 4, 5, 6, 7, 8]
     await receive(page, earlier, true)
     await expect(list.getByRole('option')).toHaveCount(9)
     expect(Math.abs((await active.boundingBox())!.y - top)).toBeLessThan(1)
     if (scroll) {
-      await list.evaluate((el, amount) => {
-        el.scrollTop -= amount
-      }, scroll)
-      await expect.poll(async () => (await active.boundingBox())!.y).toBeCloseTo(top + scroll, 0)
+      await scrollUp(list, scroll)
+      expect((await active.boundingBox())!.y).toBeCloseTo(top + scroll, 0)
     }
     await receive(page, earlier)
     await expect(list.getByRole('option')).toHaveCount(2)
@@ -173,6 +181,24 @@ for (const scroll of [0, 150]) {
     expect(Math.abs((await active.boundingBox())!.y - top - scroll)).toBeLessThan(1)
   })
 }
+
+test('keeps earlier results visible when the selected candidate is scrolled out of view', async ({
+  page,
+}) => {
+  const { list, active } = await selectLateCandidate(page)
+  const earlier = [1, 2, 3, 4, 5, 6, 7, 8]
+  await receive(page, earlier, true)
+  await expect(list.getByRole('option')).toHaveCount(9)
+  await scrollUp(list, 'top')
+  const first = list.getByRole('option').first()
+  await expect(first).toBeInViewport({ ratio: 1 })
+  await expect(active).not.toBeInViewport()
+  await receive(page, earlier)
+  await expect(list.getByRole('option')).toHaveCount(2)
+  await expect(first).toContainText('00:01.00')
+  await expect(active).toContainText('04:50.50')
+  await expect(first).toBeInViewport({ ratio: 1, timeout: 2000 })
+})
 
 test('keeps decisions when the drawer closes and confines shortcuts to the focused list', async ({
   page,

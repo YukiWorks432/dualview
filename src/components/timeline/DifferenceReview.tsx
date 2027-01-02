@@ -85,14 +85,15 @@ export function DifferenceReview() {
       anchor.current = null
       return
     }
-    if (anchor.current?.time === time && anchor.current.filter === filter) {
-      // 候補がまとまると scrollTop は既に小さくなり得るので、更新前の表示位置から復元する。
-      const target = row.offsetTop - anchor.current.top
+    const previous = anchor.current
+    if (previous?.time !== time || previous.filter !== filter) {
+      row.scrollIntoView({ block: 'nearest' })
+    } else if (previous.top < container.clientHeight && previous.top + row.offsetHeight > 0) {
+      // 候補の結合で scrollTop が縮む前の表示位置を使い、画面内の選択行だけを固定する。
+      const target = row.offsetTop - previous.top
       const space = target + container.clientHeight - (last.offsetTop + last.offsetHeight)
       container.style.paddingBlock = Math.max(0, -target) + 'px ' + Math.max(0, space) + 'px'
       container.scrollTop = target
-    } else {
-      row.scrollIntoView({ block: 'nearest' })
     }
     anchor.current = { time, top: row.offsetTop - container.scrollTop, filter }
   }, [activeId, selected, filter, time, rows.length])
