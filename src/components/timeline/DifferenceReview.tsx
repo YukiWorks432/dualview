@@ -79,24 +79,22 @@ export function DifferenceReview() {
     const container = list.current
     const row = document.getElementById(activeId)
     if (!container) return
-    const before = container.scrollTop
-    container.style.paddingBottom = ''
+    container.style.paddingBlock = ''
     const last = container.lastElementChild
     if (!row || !(last instanceof HTMLElement)) {
       anchor.current = null
       return
     }
-    const top = row.offsetTop
     if (anchor.current?.time === time && anchor.current.filter === filter) {
-      // 最後の候補を先に開いたときは、その下の余白も確保して位置を保つ。
-      const target = before + top - anchor.current.top
+      // 候補がまとまると scrollTop は既に小さくなり得るので、更新前の表示位置から復元する。
+      const target = row.offsetTop - anchor.current.top
       const space = target + container.clientHeight - (last.offsetTop + last.offsetHeight)
-      if (space > 0) container.style.paddingBottom = Math.ceil(space) + 'px'
+      container.style.paddingBlock = Math.max(0, -target) + 'px ' + Math.max(0, space) + 'px'
       container.scrollTop = target
     } else {
       row.scrollIntoView({ block: 'nearest' })
     }
-    anchor.current = { time, top, filter }
+    anchor.current = { time, top: row.offsetTop - container.scrollTop, filter }
   }, [activeId, selected, filter, time, rows.length])
 
   function inspect(row: Row) {
@@ -174,6 +172,12 @@ export function DifferenceReview() {
         aria-keyshortcuts="Enter Shift+Enter ArrowDown ArrowUp"
         aria-activedescendant={current ? activeId : undefined}
         className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] rounded-md focus-visible:outline-2 focus-visible:outline-accent"
+        onScroll={(event) => {
+          const row = document.getElementById(activeId)
+          if (row && anchor.current) {
+            anchor.current.top = row.offsetTop - event.currentTarget.scrollTop
+          }
+        }}
         onKeyDown={(event) => {
           if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing)
             return

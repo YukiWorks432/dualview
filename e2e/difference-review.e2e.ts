@@ -146,6 +146,34 @@ test('preview remains visible when results earlier than the current selection ar
   await expect(active).toBeInViewport({ ratio: 1 })
 })
 
+for (const scroll of [0, 150]) {
+  test(`preserves selection after scrolling ${scroll}px when earlier samples merge`, async ({
+    page,
+  }) => {
+    await start(page)
+    await receive(page, [290], true)
+    await page.getByRole('button', { name: 'Review', exact: true }).click()
+    const list = page.getByRole('listbox', { name: 'Review differences' })
+    const active = list.getByRole('option', { selected: true })
+    await list.getByRole('option').click()
+    const top = (await active.boundingBox())!.y
+    const earlier = [1, 2, 3, 4, 5, 6, 7, 8]
+    await receive(page, earlier, true)
+    await expect(list.getByRole('option')).toHaveCount(9)
+    expect(Math.abs((await active.boundingBox())!.y - top)).toBeLessThan(1)
+    if (scroll) {
+      await list.evaluate((el, amount) => {
+        el.scrollTop -= amount
+      }, scroll)
+      await expect.poll(async () => (await active.boundingBox())!.y).toBeCloseTo(top + scroll, 0)
+    }
+    await receive(page, earlier)
+    await expect(list.getByRole('option')).toHaveCount(2)
+    await expect(active).toContainText('04:50.50')
+    expect(Math.abs((await active.boundingBox())!.y - top - scroll)).toBeLessThan(1)
+  })
+}
+
 test('keeps decisions when the drawer closes and confines shortcuts to the focused list', async ({
   page,
 }) => {
