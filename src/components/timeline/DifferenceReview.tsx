@@ -1,5 +1,15 @@
-import { Check, Circle, Diamond, Flag, Repeat, Square, Undo2 } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  Check,
+  Circle,
+  Diamond,
+  Download,
+  Flag,
+  MessageSquarePlus,
+  Repeat,
+  Square,
+  Undo2,
+} from 'lucide-react'
+import { useId, useLayoutEffect, useRef, useState, type Ref } from 'react'
 
 import {
   findTimelineDiffSegmentAtTime,
@@ -7,6 +17,8 @@ import {
 } from '../../lib/media/timelineDiff'
 import { inspectTimelineDiff } from '../../lib/media/timelineDiffNavigation'
 import { timelineDiffProgressLabel } from '../../lib/media/timelineDiffProgress'
+import { heldReviewCsv } from '../../lib/media/timelineReview'
+import { downloadBlob } from '../../lib/screenshotExport'
 import { cn, formatTime } from '../../lib/utils'
 import { usePlaybackStore } from '../../stores/playbackStore'
 import { useTimelineDiffStore, type ReviewMark } from '../../stores/timelineDiffStore'
@@ -33,6 +45,7 @@ type Filter = keyof typeof filters
 export function DifferenceReview() {
   const segments = useTimelineDiffStore((state) => state.segments)
   const marks = useTimelineDiffStore((state) => state.reviewMarks)
+  const storageFailed = useTimelineDiffStore((state) => state.reviewBook.failed)
   const markInterval = useTimelineDiffStore((state) => state.markInterval)
   const overview = useTimelineDiffStore((state) => state.overview)
   const frames = useTimelineDiffStore((state) => state.frameTable)
@@ -54,6 +67,7 @@ export function DifferenceReview() {
   )
   const [filter, setFilter] = useState<Filter>('all')
   const list = useRef<HTMLDivElement>(null)
+  const comment = useRef<HTMLTextAreaElement>(null)
   const listId = useId()
   const anchor = useRef<{ time: number | null; top: number; filter: Filter } | null>(null)
   const active = time === null ? null : findTimelineDiffSegmentAtTime(segments, time)
@@ -83,6 +97,16 @@ export function DifferenceReview() {
   const held = confirmed.filter((row) => row.state === 'held').length
   const reviewed = marks.size - held
   const pending = confirmed.length - marks.size
+
+  // 操作と先読みで同じ順序を使う。候補と確認済みを飛ばし、末尾から先頭へ戻る。
+  const upcoming: Row[] = []
+  const nextState = filter === 'held' ? 'held' : 'pending'
+  if (time !== null) {
+    for (let step = 1; step <= rows.length && upcoming.length < 2; step++) {
+      const row = rows[(selected + step) % rows.length]
+      if (row !== current && row.state === nextState) upcoming.push(row)
+    }
+  }
 
   // フォーカスを一覧に置いたまま、先に届いた候補が確定区間に置き換わっても追跡する。
   useLayoutEffect(() => {
@@ -140,9 +164,7 @@ export function DifferenceReview() {
     if (!interval) return
     if (loop) usePlaybackStore.getState().pause()
     markInterval(interval, mark)
-    const nextState = filter === 'held' ? 'held' : 'pending'
-    const remaining = rows.filter((row) => row !== current && row.state === nextState)
-    const next = remaining.find((row) => row.time > current.time) ?? remaining[0]
+    const next = upcoming[0]
     if (next) inspect(next)
     else if (loop) toggleLoop()
     else list.current?.focus({ preventScroll: true })
@@ -211,6 +233,21 @@ export function DifferenceReview() {
             {key === 'pending' ? ' ' + pending : key === 'held' ? ' ' + held : ''}
           </button>
         ))}
+        <button
+          type="button"
+          disabled={!held}
+          aria-label="Export held intervals as CSV"
+          title="Export held intervals and comments as CSV"
+          className="surface-control ui-radius-sm flex items-center gap-1 border px-1.5 text-text-secondary disabled:opacity-40"
+          onClick={() =>
+            downloadBlob(
+              heldReviewCsv(segments, useTimelineDiffStore.getState().reviewBook),
+              'held-intervals.csv',
+            )
+          }
+        >
+          <Download className="size-3" /> CSV
+        </button>
       </div>
       <div
         ref={list}
@@ -275,7 +312,11 @@ export function DifferenceReview() {
                 </span>
               </div>
               {thumbnail ? (
-                <DifferenceThumbnails thumbnail={thumbnail} size="sidebar" />
+                <DifferenceThumbnails
+                  thumbnail={thumbnail}
+                  size="sidebar"
+                  preload={!loop && upcoming.includes(row)}
+                />
               ) : (
                 <span className="my-auto text-center text-text-muted">Select to preview</span>
               )}
@@ -326,6 +367,12 @@ export function DifferenceReview() {
             'Select a difference to review'
           )}
         </div>
+        {storageFailed && (
+          <div role="alert" className="text-amber-300">
+            Review storage unavailable. Changes may be lost.
+          </div>
+        )}
+        {interval && current.state === 'held' && <HoldComment ref={comment} interval={interval} />}
         <button
           type="button"
           disabled={!interval}
@@ -356,11 +403,53 @@ export function DifferenceReview() {
             <Flag className="size-3.5" aria-hidden="true" />
             Hold
           </button>
+          <button
+            type="button"
+            disabled={!interval}
+            aria-label="Hold and comment"
+            title="Hold and comment"
+            className="surface-control ui-radius-md border px-2 disabled:opacity-50"
+            onClick={() => {
+              if (!interval) return
+              if (loop) inspectTimelineDiff(loop.time)
+              markInterval(interval, 'held')
+              if (filter === 'pending') setFilter('held')
+              requestAnimationFrame(() => comment.current?.focus())
+            }}
+          >
+            <MessageSquarePlus className="size-3.5" />
+          </button>
         </div>
         <div className="text-center text-[10px] text-text-muted">
           Enter · Review &amp; next　 Shift+Enter · Hold
         </div>
       </div>
     </section>
+  )
+}
+
+// コメント入力中は長い差分一覧を描画し直さない。
+function HoldComment({
+  ref,
+  interval,
+}: {
+  ref: Ref<HTMLTextAreaElement>
+  interval: TimelineDiffSegment
+}) {
+  const comment = useTimelineDiffStore(
+    (state) => state.reviewBook.entries.get(interval.startTime)?.comment,
+  )
+  return (
+    <textarea
+      ref={ref}
+      rows={2}
+      aria-label="Hold comment"
+      placeholder="Add a comment…"
+      className="ui-radius-sm resize-none border border-border bg-surface-hover px-2 py-1 focus-visible:outline-accent"
+      value={comment ?? ''}
+      onChange={(event) =>
+        useTimelineDiffStore.getState().markInterval(interval, 'held', event.target.value)
+      }
+    />
   )
 }

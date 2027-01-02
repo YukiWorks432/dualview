@@ -113,7 +113,16 @@ When cached thumbnails are available, **Preview** shows A, B and the difference 
 - Press Enter (Review & next) or Shift+Enter (Hold) to mark the interval and move to the next unreviewed interval, wrapping around at the end. Use Reopen to undo a decision.
 - Filter by **To review** or **Held**. In Held, navigation advances to the next held interval. Green and orange marks along the bottom of the lane indicate reviewed and held intervals respectively.
 
-The review total counts confirmed highlights only. Extended or merged intervals need another review. Marks survive tab switches and Resume. Changing comparison inputs or thresholds, starting a new scan, switching projects or reloading the page clears them. Projects do not store review marks.
+The list preloads the next two available sets of A, B and mask thumbnails in review order. It uses existing thumbnails without decoding more video.
+
+### Resume a review and share held intervals
+
+DualView saves decisions and hold comments per project in this browser. Reopen the same project, relink media if needed and compare with the same settings. As the scan progresses, decisions return for intervals with matching boundaries, peak time and difference rate. The review total counts confirmed highlights only. Extended or merged intervals need another review.
+
+- Use the speech bubble (**Hold and comment**) to hold the current interval and type a note. Select it in **Held** to edit the note. Marking it reviewed or using **Reopen** removes its comment.
+- **CSV** exports all currently confirmed held intervals in chronological order, regardless of the filter. It includes start, end and peak times in seconds, peak difference percentage and comments. Comments that could be read as formulas receive a leading `'`.
+- Each project retains the last comparison you edited. Recording a decision or comment with different media, clips, resolution or thresholds replaces the previous record. Deleting the project or clearing site data removes the record. Copies and `.dualview` files do not include it.
+- If Review shows a storage warning, export held intervals to CSV before leaving the page.
 
 Open the Differences list to see each highlighted interval's start, duration, peak difference,
 and the A, B, and difference mask thumbnails at the peak frame. Compared intervals appear during

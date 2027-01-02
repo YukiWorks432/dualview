@@ -14,7 +14,16 @@ import {
   retainTimelineDiffThumbnails,
   type TimelineDiffThumbnail,
 } from '../lib/media/timelineDiffThumbnails'
+import {
+  loadReview,
+  recordReview,
+  reviewMarksFor,
+  type ReviewBook,
+  type ReviewSource,
+  type ReviewMark,
+} from '../lib/media/timelineReview'
 
+export type { ReviewMark }
 export type TimelineDiffResolution = 'standard' | 'detailed'
 export type TimelineDiffAnalysisStatus =
   | 'idle'
@@ -26,11 +35,10 @@ export type TimelineDiffAnalysisStatus =
   | 'unsupported'
   | 'error'
 
-export type ReviewMark = 'reviewed' | 'held'
-
 interface TimelineDiffStore {
+  reviewBook: ReviewBook
   reviewMarks: ReadonlyMap<number, ReviewMark>
-  markInterval: (interval: TimelineDiffSegment, mark: ReviewMark | null) => void
+  markInterval: (interval: TimelineDiffSegment, mark: ReviewMark | null, comment?: string) => void
   canResume: boolean
   colorThreshold: number
   areaThreshold: number
@@ -65,7 +73,7 @@ interface TimelineDiffStore {
   setColorThreshold: (threshold: number) => void
   setResolution: (resolution: TimelineDiffResolution) => void
   setAreaThreshold: (threshold: number) => void
-  beginAnalysis: (jobId: string, sourceFingerprint: string) => void
+  beginAnalysis: (jobId: string, sourceFingerprint: string, source?: ReviewSource | null) => void
   resumeAnalysis: (jobId: string) => void
   receiveOverview: (
     jobId: string,
@@ -88,7 +96,7 @@ interface TimelineDiffStore {
   ) => void
   invalidate: (message?: string) => void
   hasResult: (fingerprint: string) => boolean
-  restoreResult: (fingerprint: string) => boolean
+  restoreResult: (fingerprint: string, source?: ReviewSource | null) => boolean
 }
 
 type SavedResult = Pick<
@@ -188,6 +196,22 @@ function updateThumbnails(
   )
 }
 
+function openReview(
+  state: TimelineDiffStore,
+  source: ReviewSource | null,
+  segments: TimelineDiffSegment[] = [],
+  color = state.colorThreshold,
+  area = state.areaThreshold,
+) {
+  const reviewBook = loadReview(source, color, area)
+  return { reviewBook, reviewMarks: reviewMarksFor(reviewBook, segments) }
+}
+
+const emptyReview = {
+  reviewBook: loadReview(null, 0, 0),
+  reviewMarks: new Map<number, ReviewMark>(),
+}
+
 const emptyThumbnails: ReadonlyMap<number, TimelineDiffThumbnail> = new Map()
 
 function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffResolution) {
@@ -210,7 +234,7 @@ function markSettingsStale(state: TimelineDiffStore, resolution: TimelineDiffRes
           comparedRanges: [],
           frames: [],
           segments: [],
-          reviewMarks: new Map(),
+          ...emptyReview,
           previewSeek: null,
           thumbnails: emptyThumbnails,
           workerTimes: {},
@@ -243,17 +267,29 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
   thumbnails: emptyThumbnails,
   workerTimes: {},
 
-  reviewMarks: new Map(),
+  ...emptyReview,
   previewSeek: null,
-  markInterval: (interval, mark) =>
+  markInterval: (interval, mark, comment) =>
     set((state) => {
       const current = findTimelineDiffSegmentAtTime(state.segments, interval.startTime)
       if (current?.startTime !== interval.startTime || current.endTime !== interval.endTime)
         return state
-      const marks = new Map(state.reviewMarks)
-      if (mark) marks.set(interval.startTime, mark)
-      else marks.delete(interval.startTime)
-      return { reviewMarks: marks }
+      const previous = state.reviewMarks.get(interval.startTime)
+      const note =
+        previous === 'held' && mark === 'held'
+          ? (comment ?? state.reviewBook.entries.get(interval.startTime)!.comment)
+          : ''
+      const reviewBook = recordReview(
+        state.reviewBook,
+        state.colorThreshold,
+        state.areaThreshold,
+        current,
+        mark,
+        note,
+      )
+      return previous === mark
+        ? { reviewBook }
+        : { reviewBook, reviewMarks: reviewMarksFor(reviewBook, state.segments) }
     }),
 
   displayedThumbnailTimes: new Set(),
@@ -279,9 +315,10 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       const frameTable = state.frameTable.map((frame) =>
         timelineDiffScoreAtThreshold(frame, colorThreshold),
       )
+      const segments = buildSegments(frameTable, state.comparedRanges, state.areaThreshold)
       return {
         colorThreshold,
-        reviewMarks: new Map(),
+        ...openReview(state, state.reviewBook.source, segments, colorThreshold),
         previewSeek: null,
         thumbnails: emptyThumbnails,
         frameTable,
@@ -292,7 +329,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
           ]),
         ),
         frames: frameTable.flat(),
-        segments: buildSegments(frameTable, state.comparedRanges, state.areaThreshold),
+        segments,
       }
     }),
 
@@ -304,13 +341,19 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       return {
         areaThreshold,
         segments,
-        reviewMarks: new Map(),
+        ...openReview(
+          state,
+          state.reviewBook.source,
+          segments,
+          state.colorThreshold,
+          areaThreshold,
+        ),
         previewSeek: null,
         thumbnails: updateThumbnails({ ...state, segments }),
       }
     }),
 
-  beginAnalysis: (jobId, sourceFingerprint) => {
+  beginAnalysis: (jobId, sourceFingerprint, source = null) => {
     savedResults.delete(sourceFingerprint)
     set({
       status: 'analyzing',
@@ -323,7 +366,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       elapsedSeconds: null,
       previewPriorityUntil: 0,
       jobId,
-      reviewMarks: new Map(),
+      ...openReview(get(), source),
       previewSeek: null,
       sourceFingerprint,
       frameTable: [],
@@ -381,19 +424,10 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
               state.areaThreshold,
             )
           : buildSegments(frameTable, comparedRanges, state.areaThreshold)
-      // 前後からの解析で区間が延びたり結合した場合は、未確認の映像を含む。
-      let reviewMarks = state.reviewMarks
-      if (reviewMarks.size) {
-        const retained = new Map(reviewMarks)
-        for (const start of reviewMarks.keys()) {
-          const old = findTimelineDiffSegmentAtTime(state.segments, start)
-          const next = findTimelineDiffSegmentAtTime(segments, start)
-          if (next?.startTime !== start || next.endTime !== old?.endTime) retained.delete(start)
-        }
-        if (retained.size !== reviewMarks.size) reviewMarks = retained
-      }
       return {
-        reviewMarks,
+        reviewMarks: state.reviewBook.entries.size
+          ? reviewMarksFor(state.reviewBook, segments)
+          : state.reviewMarks,
         frameTable,
         comparedRanges,
         frames: frameTable.flat(),
@@ -459,7 +493,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
         totalFrames: 0,
         jobId: null,
         sourceFingerprint: null,
-        reviewMarks: new Map(),
+        ...emptyReview,
         previewSeek: null,
         frameTable: [],
         overview: {},
@@ -473,7 +507,7 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
 
   hasResult: (fingerprint) => savedResults.has(fingerprint),
 
-  restoreResult: (fingerprint) => {
+  restoreResult: (fingerprint, source = null) => {
     const result = savedResults.get(fingerprint)
     if (!result) return false
     savedResults.delete(fingerprint)
@@ -482,16 +516,17 @@ export const useTimelineDiffStore = create<TimelineDiffStore>((set, get) => ({
       const frameTable = result.frameTable.map((frame) =>
         timelineDiffScoreAtThreshold(frame, state.colorThreshold),
       )
+      const segments = buildSegments(frameTable, result.comparedRanges, state.areaThreshold)
       return {
         ...result,
-        reviewMarks: new Map(),
+        ...openReview(state, source, segments),
         previewSeek: null,
         overview: {},
         thumbnails: emptyThumbnails,
         frameTable,
         frames: frameTable.flat(),
         sourceFingerprint: fingerprint,
-        segments: buildSegments(frameTable, result.comparedRanges, state.areaThreshold),
+        segments,
         jobId: null,
         workerTimes: {},
       }

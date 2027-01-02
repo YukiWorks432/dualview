@@ -11,6 +11,7 @@ import type {
   TimelineDiffThumbnailRequest,
   TimelineDiffThumbnailResponse,
 } from '../lib/media/timelineDiffThumbnails'
+import type { ReviewSource } from '../lib/media/timelineReview'
 import { useMediaStore } from '../stores/mediaStore'
 import { usePersistenceStore } from '../stores/persistenceStore'
 import { usePlaybackStore } from '../stores/playbackStore'
@@ -21,6 +22,7 @@ import type { TimelineClip } from '../types'
 interface TimelineDiffSnapshot {
   input: TimelineDiffRequest
   fingerprint: string
+  reviewSource: ReviewSource | null
 }
 
 interface ActiveJob {
@@ -124,21 +126,25 @@ function buildSnapshot(
     })
   }
 
-  const fingerprint = JSON.stringify({
-    projectId,
+  // 埋め込み素材は開くたびに File が再生成される。確認記録には永続化される識別情報を使う。
+  const signature = JSON.stringify({
     duration: timeline.duration,
     clipsA,
     clipsB,
-    sources: sources.map((source) => [
-      source.id,
-      source.type,
-      getFileIdentity(source.file),
-      source.file.name,
-      source.file.size,
-      source.file.lastModified,
-      source.hasAlpha,
+    sources: sources.map(({ id, type, file, hasAlpha }) => [
+      id,
+      type,
+      file.name,
+      file.size,
+      mediaById.get(id)?.reference?.lastModified,
+      hasAlpha,
     ]),
     resolution,
+  })
+  const fingerprint = JSON.stringify({
+    projectId,
+    signature,
+    files: sources.map(({ file }) => [getFileIdentity(file), file.lastModified]),
   })
 
   const hasProRes = sources.some(({ id }) => mediaById.get(id)?.playbackBackend === 'mediabunny')
@@ -158,6 +164,7 @@ function buildSnapshot(
     })
   return {
     fingerprint,
+    reviewSource: projectId ? { projectId, signature } : null,
     input: {
       previewPriority: hasProRes ? 'prores' : largeAvc ? 'avc' : undefined,
       parallel: import.meta.env.VITE_PARALLEL_TIMELINE_DIFF !== '0',
@@ -236,7 +243,7 @@ function startTimelineDiffAnalysisJob(continuePartial = false): void {
     : undefined
   cancelActiveJob()
   if (resume) store.resumeAnalysis(jobId)
-  else store.beginAnalysis(jobId, snapshot.fingerprint)
+  else store.beginAnalysis(jobId, snapshot.fingerprint, snapshot.reviewSource)
 
   if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') {
     useTimelineDiffStore
@@ -424,7 +431,7 @@ export function useTimelineDiffLifecycle(): void {
     }
 
     const refreshFingerprint = () => {
-      const nextFingerprint = buildSnapshot().fingerprint
+      const { fingerprint: nextFingerprint, reviewSource } = buildSnapshot()
       if (nextFingerprint !== lastFingerprint) {
         lastFingerprint = nextFingerprint
         cancelActiveJob()
@@ -432,7 +439,7 @@ export function useTimelineDiffLifecycle(): void {
         store.invalidate(
           'Timeline, project, media, or analysis settings changed. Run the comparison again.',
         )
-        if (store.restoreResult(nextFingerprint)) {
+        if (store.restoreResult(nextFingerprint, reviewSource)) {
           autoAnalysisArmed = false
           if (autoAnalysisTimer !== null) clearTimeout(autoAnalysisTimer)
           autoAnalysisTimer = null
