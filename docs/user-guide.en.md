@@ -106,7 +106,7 @@ Open **Review** in the sidebar to inspect differences alongside the preview. **A
 
 Use **Start review** or **Review** on the timeline to open the same panel. The top bar shows scan progress. The lower bar shows reviewed and held intervals. The timeline also shows the number reviewed out of all confirmed intervals. Candidates are counted separately.
 
-When cached thumbnails are available, **Preview** shows A, B and the difference mask while both frames load. Wait for the video to check fine details. Seeking elsewhere or starting playback dismisses the preview. It also closes after about 3.6 seconds if the frames are unavailable.
+When cached thumbnails are available, **Preview** shows A, B and the difference mask while both frames load. Wait for the video to check fine details. Seeking elsewhere or starting playback dismisses the preview. It also closes after about 3.6 seconds if the frames are unavailable. **Split Screen** supports this preview with both videos loaded. **Quad View**, which uses independently assigned sources, and modes without both videos do not show the preview.
 
 - With the list focused, press ↑ or ↓ to select a row. Candidates cannot be marked until the full scan reaches them.
 - Select a confirmed interval and choose **Loop ±0.5 s** or press Space in the list. Playback repeats with half a second of context on either side, clipped to the timeline. **Stop loop** or Space in the list returns to your selection. Selecting another row or closing the panel stops playback. If the scan changes the interval boundaries, playback stops and returns to the selected frame. Your normal loop points are preserved.

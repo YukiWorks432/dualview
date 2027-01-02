@@ -126,8 +126,8 @@ export function DifferenceReview() {
 
   function toggleLoop() {
     if (loop) inspectTimelineDiff(loop.time)
-    else if (interval)
-      usePlaybackStore.getState().playReviewLoop(interval.startTime, interval.endTime, current.time)
+    else if (interval && time !== null)
+      usePlaybackStore.getState().playReviewLoop(interval.startTime, interval.endTime, time)
     list.current?.focus({ preventScroll: true })
   }
 
@@ -144,7 +144,7 @@ export function DifferenceReview() {
     const remaining = rows.filter((row) => row !== current && row.state === nextState)
     const next = remaining.find((row) => row.time > current.time) ?? remaining[0]
     if (next) inspect(next)
-    else if (loop) inspect(current)
+    else if (loop) toggleLoop()
     else list.current?.focus({ preventScroll: true })
   }
 

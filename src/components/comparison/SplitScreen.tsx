@@ -63,6 +63,7 @@ export function SplitScreen() {
                 <VideoSurface
                   media={media}
                   clip={clipList[index] ?? null}
+                  dataTrack={index === 0 ? 'a' : 'b'}
                   className="w-full h-full object-contain"
                 />
               ) : (

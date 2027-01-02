@@ -779,6 +779,41 @@ test('keeps the cached A/B and mask visible until both selected frames are ready
   })
   await expect(page.getByRole('option', { name: /00:00.00/ })).toBeVisible()
   await expect(preview).toContainText('00:00.37', { timeout: 1000 })
+  const list = page.getByRole('listbox')
+  await list.press('Space')
+  await expect(page.getByRole('button', { name: /Stop loop/ })).toBeVisible()
+  await expect(preview).toBeHidden()
+  await list.press('Space')
+  expect(
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      return usePlaybackStore.getState().currentTime
+    }),
+  ).toBe(0.375)
+})
+
+test('keeps the preview during a Split Screen seek and dismisses it on navigation', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'difference-a.webm')
+  await uploadToTrack(page, 'Media B', 'difference-brief.webm')
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    useProjectStore.getState().setComparisonMode('split')
+  })
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  await page
+    .locator('video[data-frame-source-media-id]')
+    .nth(1)
+    .evaluate((element) =>
+      Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+    )
+  await page.getByRole('option', { name: /00:00.25/ }).click()
+  const preview = page.getByRole('status', { name: 'Cached difference preview' })
+  await expect(preview).toContainText('00:00.37', { timeout: 1500 })
   await page.getByTitle('Go to start (Home)').click()
   await expect(preview).toBeHidden({ timeout: 1500 })
 })

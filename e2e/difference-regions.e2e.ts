@@ -321,7 +321,6 @@ test('shows difference regions only while playback is paused', async ({ page }) 
   expect(await overlaysStayAlignedWithSources(page)).toBe(true)
 })
 
-// The displayed message must come from real analysis, not a test-supplied runtime object.
 test('centers each marked change, shows source pixels and restores the manual zoom', async ({
   page,
 }) => {
@@ -333,7 +332,7 @@ test('centers each marked change, shows source pixels and restores the manual zo
       canvas.width = 1920
       canvas.height = 1080
       const context = canvas.getContext('2d')!
-      context.fillStyle = 'black'
+      context.fillStyle = '#264e8f'
       context.fillRect(0, 0, 1920, 1080)
       if (track === 'B') {
         context.fillStyle = 'white'
@@ -375,6 +374,30 @@ test('centers each marked change, shows source pixels and restores the manual zo
       .poll(async () => Math.abs((await bounds(rect.first())).x - before.x))
       .toBeLessThan(2)
     expect((await bounds(rect.first())).width).toBeGreaterThan(initial.width)
+    if (mode === 'Slider') {
+      // A を全面表示したとき、左の余白に拡大した B の青がはみ出さない。
+      await page.evaluate(async () => {
+        const { useProjectStore } = await import('/src/stores/projectStore.ts')
+        useProjectStore.getState().setSliderPosition(100)
+      })
+      const edge = await page.screenshot({
+        clip: {
+          x: Math.round(before.x - before.width / 2) - 20,
+          y: Math.round(before.y),
+          width: 40,
+          height: 2,
+        },
+      })
+      const pixels = await page.evaluate(async (png) => {
+        const image = await createImageBitmap(
+          new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }),
+        )
+        const ctx = new OffscreenCanvas(40, 2).getContext('2d')!
+        ctx.drawImage(image, 0, 0)
+        return [5, 35].map((x) => ctx.getImageData(x, 0, 1, 1).data[2])
+      }, edge.toString('base64'))
+      expect(pixels).toEqual([0, 143])
+    }
     await toolbar.getByRole('button', { name: 'Next change' }).click()
     await expect(toolbar).toContainText('2/2')
     await toolbar.getByRole('button', { name: '1:1' }).click()
@@ -407,6 +430,7 @@ test('centers each marked change, shows source pixels and restores the manual zo
   })
 })
 
+// The displayed message must come from real analysis, not a test-supplied runtime object.
 test('shows the current-frame result for identical paused sources', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()
