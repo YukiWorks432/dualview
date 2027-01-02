@@ -102,6 +102,14 @@ stops and the scan continues through every frame. In other cases, sampling stops
 starts. The overview covers up to 300 points and can miss even a one-second change.
 Wait for the full scan to finish before deciding that the videos match.
 
+Open **Review** in the sidebar to inspect differences alongside the preview. **All** shows candidates and confirmed intervals in time order. Select a row to pause at the sample or at the peak of the interval. If a thumbnail is unavailable, you can still inspect the video. Earlier results can arrive without displacing the selected row.
+
+- With the list focused, press ↑ or ↓ to select a row. Candidates cannot be marked until the full scan reaches them.
+- Press Enter (Review & next) or Shift+Enter (Hold) to mark the interval and move to the next unreviewed interval, wrapping around at the end. Use Reopen to undo a decision.
+- Filter by **To review** or **Held**. In Held, navigation advances to the next held interval. Green and orange marks along the bottom of the lane indicate reviewed and held intervals respectively.
+
+The review total counts confirmed highlights only. Extended or merged intervals need another review. Marks survive tab switches and Resume. Changing comparison inputs or thresholds, starting a new scan, switching projects or reloading the page clears them. Projects do not store review marks.
+
 Open the Differences list to see each highlighted interval's start, duration, peak difference,
 and the A, B, and difference mask thumbnails at the peak frame. Compared intervals appear during
 analysis. A mask pixel is white if its source area contains any difference, and black if the entire area matches.

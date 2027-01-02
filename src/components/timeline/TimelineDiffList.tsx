@@ -2,6 +2,7 @@ import { List } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { requestTimelineDiffThumbnails } from '../../hooks/useTimelineDiff'
+import { findTimelineDiffSegmentAtTime } from '../../lib/media/timelineDiff'
 import { inspectTimelineDiff } from '../../lib/media/timelineDiffNavigation'
 import { timelineDiffProgressLabel } from '../../lib/media/timelineDiffProgress'
 import type { TimelineDiffThumbnail } from '../../lib/media/timelineDiffThumbnails'
@@ -52,19 +53,22 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
   const progress = useTimelineDiffStore(timelineDiffProgressLabel)
   const message = useTimelineDiffStore((state) => state.message)
   const [selectedTime] = useState(() => usePlaybackStore.getState().currentTime)
-  const [requestedPage, setPage] = useState(() =>
-    Math.floor(
-      Math.max(
-        0,
-        segments.findIndex((segment) => segment.maxDifferenceTime === selectedTime),
-      ) / pageSize,
-    ),
-  )
+  const selected = findTimelineDiffSegmentAtTime(segments, selectedTime)
+  // ページ番号を固定すると、手前に結果が届くたびに確認中の行が押し出される。
+  const [anchor, setAnchor] = useState(() => ({
+    time: selectedTime,
+    slot: selected ? segments.indexOf(selected) % pageSize : 0,
+  }))
   const list = useRef<HTMLOListElement>(null)
   const changedPage = useRef(false)
   const lastPage = Math.max(0, Math.ceil(segments.length / pageSize) - 1)
-  const page = Math.min(lastPage, requestedPage)
-  const rows = segments.slice(page * pageSize, (page + 1) * pageSize)
+  const pinned = findTimelineDiffSegmentAtTime(segments, anchor.time)
+  const first = pinned ? Math.max(0, segments.indexOf(pinned) - anchor.slot) : 0
+  const rows = segments.slice(first, first + pageSize)
+  const turnPage = (index: number) => {
+    changedPage.current = true
+    setAnchor({ time: segments[index].maxDifferenceTime, slot: 0 })
+  }
   const timeKey = rows.map((segment) => segment.maxDifferenceTime).join(',')
   const [unavailable, setUnavailable] = useState<{ key: string; times: number[] }>()
   const requestKey = JSON.stringify([fingerprint, colorThreshold, timeKey])
@@ -93,9 +97,10 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
     const element = list.current
     if (!element) return
     if (!changedPage.current) return
+    changedPage.current = false
     element.scrollTop = 0
     element.querySelector('button')?.focus({ preventScroll: true })
-  }, [page])
+  }, [anchor])
 
   const summary = {
     idle: 'Not analyzed. Add clips to A and B and run Analyze.',
@@ -128,11 +133,11 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
             const thumbnail = thumbnails.get(time)
             const failed = unavailable?.key === requestKey && unavailable.times.includes(time)
             return (
-              <li key={segment.startTime}>
+              <li key={segment === pinned ? 'pinned' : segment.startTime}>
                 <button
                   type="button"
                   className="surface-control ui-radius-sm flex w-full flex-col gap-2 border p-2 text-left text-xs text-text-primary hover:bg-surface-hover aria-current:border-accent"
-                  aria-current={time === selectedTime || undefined}
+                  aria-current={segment === selected || undefined}
                   onClick={() => {
                     inspectTimelineDiff(time)
                     onSelect()
@@ -165,25 +170,21 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
           <button
             type="button"
             className={controlClass}
-            disabled={page === 0}
-            onClick={() => {
-              changedPage.current = true
-              setPage(page - 1)
-            }}
+            disabled={first === 0}
+            onClick={() => turnPage(Math.max(0, first - pageSize))}
           >
             Previous page
           </button>
           <span>
-            {page + 1} / {lastPage + 1}
+            {first % pageSize === 0
+              ? [first / pageSize + 1, lastPage + 1].join(' / ')
+              : [first + 1, first + rows.length].join('–') + ' / ' + segments.length}
           </span>
           <button
             type="button"
             className={controlClass}
-            disabled={page === lastPage}
-            onClick={() => {
-              changedPage.current = true
-              setPage(page + 1)
-            }}
+            disabled={first + pageSize >= segments.length}
+            onClick={() => turnPage(first + pageSize)}
           >
             Next page
           </button>
@@ -195,14 +196,21 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
 
 export const DifferenceThumbnails = memo(function DifferenceThumbnails({
   thumbnail,
-  compact = false,
+  size = 'full',
 }: {
   thumbnail: TimelineDiffThumbnail
-  compact?: boolean
+  size?: 'full' | 'menu' | 'sidebar'
 }) {
   return (
     <span
-      className={cn('grid grid-cols-3', compact ? 'w-[min(16rem,50vw)] gap-1' : 'w-full gap-2')}
+      className={cn(
+        'grid grid-cols-3',
+        size === 'menu'
+          ? 'w-[min(16rem,50vw)] gap-1'
+          : size === 'sidebar'
+            ? 'w-full gap-1'
+            : 'w-full gap-2',
+      )}
     >
       {['A', 'B', 'Difference mask'].map((label, index) => (
         <span key={label} className="grid gap-1 text-[10px] text-text-secondary">
@@ -214,10 +222,10 @@ export const DifferenceThumbnails = memo(function DifferenceThumbnails({
               return () => URL.revokeObjectURL(url)
             }}
             alt={label}
-            loading={compact ? 'lazy' : 'eager'}
-            className={cn('w-full bg-black/30 object-contain', compact ? 'h-10' : 'h-16')}
+            loading={size === 'full' ? 'eager' : 'lazy'}
+            className={cn('w-full bg-black/30 object-contain', size === 'full' ? 'h-16' : 'h-10')}
           />
-          <span aria-hidden="true">{compact && index === 2 ? 'Mask' : label}</span>
+          <span aria-hidden="true">{size !== 'full' && index === 2 ? 'Mask' : label}</span>
         </span>
       ))}
     </span>

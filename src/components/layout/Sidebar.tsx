@@ -1,5 +1,6 @@
 import {
   FolderOpen,
+  ListChecks,
   Settings,
   Sliders,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
 import { useState, useEffect } from 'react'
 
 import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
+import { cn } from '../../lib/utils'
 import {
   getAllComparisonCategories,
   getComparisonModeInfo,
@@ -25,9 +27,15 @@ import type { BlendMode, SplitLayout, ExportSettings, WebGLComparisonMode } from
 import { DifferenceHighlightSettings } from '../comparison/DifferenceHighlightSettings'
 import { MediaLibrary } from '../media/MediaLibrary'
 import { MediaUpload } from '../media/MediaUpload'
+import { DifferenceReview } from '../timeline/DifferenceReview'
 import { AspectRatioSelector, ButtonWithIcon, ElevatedSurface, Select, Slider } from '../ui'
 
-type Tab = 'media' | 'settings'
+const tabs = [
+  ['media', 'Media', FolderOpen],
+  ['settings', 'Settings', Settings],
+  ['review', 'Review', ListChecks],
+] as const
+type Tab = (typeof tabs)[number][0]
 
 interface SidebarProps {
   onCollapse?: () => void
@@ -131,39 +139,25 @@ export function Sidebar({ onCollapse, isMobileOpen, onMobileClose, onOpenProject
             <X className="w-5 h-5" />
           </button>
         )}
-        <button
-          className={`surface-control flex-1 border py-3 text-sm font-medium transition-all duration-150 relative ${
-            activeTab === 'media'
-              ? 'surface-active text-foreground'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-          onClick={() => setActiveTab('media')}
-        >
-          <FolderOpen
-            className={`w-4 h-4 inline-block mr-2 transition-transform ${activeTab === 'media' ? 'scale-110' : ''}`}
-          />
-          Media
-          {/* Active indicator - Von Restorff Effect */}
-          {activeTab === 'media' && (
-            <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-primary" />
-          )}
-        </button>
-        <button
-          className={`surface-control flex-1 border py-3 text-sm font-medium transition-all duration-150 relative ${
-            activeTab === 'settings'
-              ? 'surface-active text-foreground'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-          onClick={() => setActiveTab('settings')}
-        >
-          <Settings
-            className={`w-4 h-4 inline-block mr-2 transition-transform ${activeTab === 'settings' ? 'scale-110' : ''}`}
-          />
-          Settings
-          {activeTab === 'settings' && (
-            <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-primary" />
-          )}
-        </button>
+        {tabs.map(([tab, label, Icon]) => (
+          <button
+            key={tab}
+            className={cn(
+              'surface-control relative flex flex-1 items-center justify-center gap-1 border py-3 text-xs font-medium transition-colors',
+              activeTab === tab
+                ? 'surface-active text-foreground'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+            aria-pressed={activeTab === tab}
+            onClick={() => setActiveTab(tab)}
+          >
+            <Icon className="size-3.5" aria-hidden="true" />
+            {label}
+            {activeTab === tab && (
+              <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-primary" />
+            )}
+          </button>
+        ))}
         {onCollapse && !isMobileOpen && (
           <button
             onClick={onCollapse}
@@ -175,7 +169,12 @@ export function Sidebar({ onCollapse, isMobileOpen, onMobileClose, onOpenProject
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div
+        className={
+          activeTab === 'review' ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto p-4'
+        }
+      >
+        {activeTab === 'review' && <DifferenceReview />}
         {activeTab === 'media' && <MediaPanel />}
         {activeTab === 'settings' && (
           <SettingsPanel
@@ -200,7 +199,10 @@ export function Sidebar({ onCollapse, isMobileOpen, onMobileClose, onOpenProject
       </div>
 
       {/* Project lineage links */}
-      <div className="surface-control shrink-0 p-3 border-t border-border/50 safe-area-bottom text-[10px]">
+      <div
+        hidden={activeTab === 'review'}
+        className="surface-control shrink-0 p-3 border-t border-border/50 safe-area-bottom text-[10px]"
+      >
         <div className="space-y-2">
           <div>
             <div className="text-muted-foreground mb-1">Site information</div>

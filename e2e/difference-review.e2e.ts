@@ -1,0 +1,161 @@
+import { expect, test, type Page } from '@playwright/test'
+
+async function start(page: Page) {
+  await page.goto('/')
+  await page.waitForFunction(async () => {
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    const project = usePersistenceStore.getState()
+    return project.currentProjectId && !project.isLoading
+  })
+  await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineStore.setState({ duration: 300 })
+    useTimelineDiffStore.getState().beginAnalysis('scan', 'fixture')
+  })
+}
+
+// 未解析の時間を挟んで、後半の結果から先に届く状況を再現する。
+async function receive(page: Page, seconds: number[], overview = false) {
+  await page.evaluate(
+    async ({ seconds, overview }) => {
+      const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+      const store = useTimelineDiffStore.getState()
+      for (const second of seconds) {
+        const frame = {
+          startTime: second,
+          endTime: second + 1,
+          sampleTime: second + 0.5,
+          status: 'compared' as const,
+          differenceRate: 0.12,
+        }
+        if (overview) store.receiveOverview('scan', second, frame)
+        else store.receiveFrames('scan', { startIndex: second, frames: [frame] }, 300)
+      }
+    },
+    { seconds, overview },
+  )
+}
+
+test('keeps a selected result in the same slot while earlier intervals arrive', async ({
+  page,
+}) => {
+  await start(page)
+  await receive(page, [150, 153, 156, 159, 162, 165, 168, 171, 180, 183, 290, 293, 296])
+  await page.evaluate(async () => {
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    usePlaybackStore.getState().seek(290.5, { exact: true })
+  })
+  await page.getByRole('button', { name: 'Difference list' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Difference list' })
+  const row = dialog.getByRole('button', { name: /Start 290\.000 s/ })
+  await expect(row).toBeFocused()
+  await expect(row).toBeInViewport()
+  const slot = dialog.getByRole('listitem').nth(2)
+  await expect(slot).toContainText('290.000 s')
+  await receive(page, [3, 6, 9, 12, 15, 18, 21, 24, 27])
+  await expect(slot).toContainText('290.000 s')
+  await expect(row).toBeFocused()
+  await expect(row).toBeInViewport()
+  await row.press('Enter')
+  await expect(dialog).toBeHidden()
+})
+
+test('review distinguishes samples, tracks the selected frame and advances through unreviewed intervals', async ({
+  page,
+}) => {
+  await start(page)
+  await receive(page, [2, 8, 12])
+  await receive(page, [5, 10], true)
+  await page.getByRole('button', { name: 'Review', exact: true }).click()
+  const panel = page.getByRole('region', { name: 'Difference review' })
+  const list = panel.getByRole('listbox')
+  const active = list.getByRole('option', { selected: true })
+  const playhead = () =>
+    page.evaluate(
+      async () =>
+        (await import('/src/stores/playbackStore.ts')).usePlaybackStore.getState().currentTime,
+    )
+  await expect(list.getByRole('option')).toHaveCount(5)
+  await expect(panel).toContainText('0 / 3 reviewed')
+  await list.getByRole('option', { name: /00:05\.50/ }).click()
+  await expect.poll(playhead).toBe(5.5)
+  await expect(panel.getByRole('button', { name: 'Review & next' })).toBeDisabled()
+  await page.keyboard.press('Enter')
+  await expect(active).toContainText('Candidate')
+  await receive(page, [5])
+  await expect(active).toContainText('To review')
+  await expect(list.getByRole('option')).toHaveCount(5)
+  await expect(list).toBeFocused()
+  await page.keyboard.press('Shift+Enter')
+  await expect.poll(playhead).toBe(8.5)
+  await page.keyboard.press('Enter')
+  await expect.poll(playhead).toBe(12.5)
+  await expect(panel).toContainText('1 / 4 reviewed')
+  await expect(list.getByRole('option', { name: /00:05.00/ })).toContainText('Held')
+  await panel.getByRole('button', { name: 'Review & next' }).click()
+  await expect.poll(playhead).toBe(2.5)
+  await page.getByRole('button', { name: 'Media', exact: true }).click()
+  await page.getByRole('button', { name: 'Review', exact: true }).click()
+  await expect(panel).toContainText('2 / 4 reviewed')
+  await panel.getByRole('button', { name: 'Held 1' }).click()
+  await expect(list.getByRole('option')).toHaveCount(1)
+  await list.getByRole('option').click()
+  await panel.getByRole('button', { name: 'Reopen' }).click()
+  await panel.getByRole('button', { name: 'To review 2' }).click()
+  await expect(list.getByRole('option')).toHaveCount(2)
+  await expect(active).toContainText('00:05.00')
+})
+
+test('preview remains visible when results earlier than the current selection arrive', async ({
+  page,
+}) => {
+  await start(page)
+  await receive(page, [290], true)
+  await page.getByRole('button', { name: 'Review', exact: true }).click()
+  const list = page.getByRole('listbox', { name: 'Review differences' })
+  const active = list.getByRole('option', { selected: true })
+  await list.getByRole('option').click()
+  await expect(active).toContainText('Candidate')
+  const top = (await active.boundingBox())!.y
+  await receive(
+    page,
+    [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 290],
+  )
+  await expect(active).toContainText('04:50.00')
+  expect(Math.abs((await active.boundingBox())!.y - top)).toBeLessThan(1)
+  await expect(active).toBeInViewport({ ratio: 1 })
+  await expect(list).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(active).toContainText('00:01.00')
+  await expect(active).toBeInViewport({ ratio: 1 })
+})
+
+test('keeps decisions when the drawer closes and confines shortcuts to the focused list', async ({
+  page,
+}) => {
+  await start(page)
+  await receive(page, [1, 3, 6])
+  await page.setViewportSize({ width: 375, height: 700 })
+  await page.getByRole('button', { name: 'Toggle sidebar', exact: true }).click()
+  await page.getByRole('button', { name: 'Review', exact: true }).click()
+  const panel = page.getByRole('region', { name: 'Difference review' })
+  const list = panel.getByRole('listbox')
+  await expect(panel.getByRole('button', { name: 'Review & next' })).toBeInViewport({ ratio: 1 })
+  await list.press('ArrowDown')
+  await expect(list.getByRole('option', { selected: true })).toContainText('00:01.00')
+  await page.keyboard.press('Shift+Enter')
+  await expect(list.getByRole('option', { selected: true })).toContainText('00:03.00')
+  await panel.getByRole('button', { name: 'All', exact: true }).press('Enter')
+  await expect(panel).toContainText('0 / 3 reviewed')
+  await page.getByTitle('Close Sidebar', { exact: true }).click()
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.getByRole('button', { name: 'Review', exact: true }).click()
+  await expect(panel.getByRole('button', { name: 'Held 1' })).toBeVisible()
+  await expect(list.getByRole('option', { selected: true })).toContainText('00:03.00')
+  await list.press('Enter')
+  await expect(list.getByRole('option', { selected: true })).toContainText('00:06.00')
+  await page.keyboard.press('Enter')
+  await expect(panel).toContainText('2 / 3 reviewed')
+  await expect(panel.getByRole('button', { name: 'To review 0' })).toBeVisible()
+})

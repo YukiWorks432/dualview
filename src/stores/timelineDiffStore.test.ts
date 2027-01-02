@@ -380,3 +380,59 @@ it('shares the image limit with overview samples and keeps only inspected peaks 
   store.setDisplayedThumbnailTimes([])
   store.invalidate()
 })
+
+describe('reviewing confirmed intervals', () => {
+  function setup() {
+    const store = useTimelineDiffStore.getState()
+    store.setColorThreshold(0.1)
+    store.setAreaThreshold(0.02)
+    store.beginAnalysis('review', 'source')
+    return store
+  }
+
+  function frame(second: number) {
+    return {
+      startTime: second,
+      endTime: second + 1,
+      sampleTime: second + 0.5,
+      status: 'compared' as const,
+      differenceRate: 0.2,
+    }
+  }
+
+  it('retains independent decisions on resume and reopens a merged interval even when the peak is unchanged', () => {
+    const store = setup()
+    const read = useTimelineDiffStore.getState
+    for (const startIndex of [1, 3, 5])
+      store.receiveFrames('review', { startIndex, frames: [frame(startIndex)] }, 8)
+    const [first, second, third] = read().segments
+    store.markInterval(first, 'reviewed')
+    store.markInterval(second, 'held')
+    store.markInterval(third, 'reviewed')
+    store.requestCancellation('review')
+    store.finishAnalysis('review', 'partial', undefined, true)
+    store.resumeAnalysis('more')
+    expect(read().reviewMarks.get(3)).toBe('held')
+    store.receiveFrames('more', { startIndex: 2, frames: [frame(2)] }, 8)
+    expect(read().segments[0]).toMatchObject({ startTime: 1, endTime: 4, maxDifferenceTime: 1.5 })
+    expect([...read().reviewMarks]).toEqual([[5, 'reviewed']])
+    store.markInterval(first, 'reviewed')
+    expect(read().reviewMarks.has(1)).toBe(false)
+  })
+
+  it('resets decisions on changed thresholds and new comparisons even for the same time range', () => {
+    const store = setup()
+    const read = useTimelineDiffStore.getState
+    store.receiveFrames('review', { startIndex: 0, frames: [frame(0)] }, 1)
+    store.markInterval(read().segments[0], 'held')
+    store.setAreaThreshold(0.03)
+    expect(read().reviewMarks.size).toBe(0)
+    store.markInterval(read().segments[0], 'reviewed')
+    store.setColorThreshold(0.12)
+    expect(read().reviewMarks.size).toBe(0)
+    store.markInterval(read().segments[0], 'reviewed')
+    store.beginAnalysis('next', 'another')
+    store.receiveFrames('next', { startIndex: 0, frames: [frame(0)] }, 1)
+    expect(read().reviewMarks.size).toBe(0)
+  })
+})
