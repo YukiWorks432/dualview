@@ -322,26 +322,27 @@ test('shows difference regions only while playback is paused', async ({ page }) 
   expect(await overlaysStayAlignedWithSources(page)).toBe(true)
 })
 
-test('centers each marked change, shows source pixels and restores the manual zoom', async ({
-  page,
-}) => {
+async function openMarkedComparison(page: import('@playwright/test').Page, width: number) {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   for (const track of ['A', 'B']) {
-    const data = await page.evaluate((track) => {
-      const canvas = document.createElement('canvas')
-      canvas.width = 3840
-      canvas.height = 2160
-      const context = canvas.getContext('2d')!
-      context.fillStyle = '#264e8f'
-      context.fillRect(0, 0, 3840, 2160)
-      if (track === 'B') {
-        context.fillStyle = 'white'
-        context.fillRect(1032, 810, 240, 180)
-        context.fillRect(2952, 810, 240, 180)
-      }
-      return canvas.toDataURL().split(',')[1]
-    }, track)
+    const data = await page.evaluate(
+      ({ track, width }) => {
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = 2160
+        const context = canvas.getContext('2d')!
+        context.fillStyle = '#264e8f'
+        context.fillRect(0, 0, width, 2160)
+        if (track === 'B') {
+          context.fillStyle = 'white'
+          context.fillRect(1032, 810, 240, 180)
+          context.fillRect(2952, 810, 240, 180)
+        }
+        return canvas.toDataURL().split(',')[1]
+      },
+      { track, width },
+    )
     const chooser = page.waitForEvent('filechooser')
     await page
       .getByText('Media ' + track, { exact: true })
@@ -351,6 +352,27 @@ test('centers each marked change, shows source pixels and restores the manual zo
       await chooser
     ).setFiles({ name: track + '.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') })
   }
+}
+
+test('uses DCI 4K source pixels even if Auto rounds the analysis height', async ({ page }) => {
+  await openMarkedComparison(page, 4096)
+  await page.getByRole('button', { name: 'Zoom to change' }).click()
+  await page.getByRole('button', { name: '1:1', exact: true }).click()
+  const image = page.locator('img[data-track="a"]').first()
+  await expect
+    .poll(() =>
+      image.evaluate((element) => {
+        const rect = element.getBoundingClientRect()
+        return Math.min(rect.width, (rect.height * 4096) / 2160)
+      }),
+    )
+    .toBeCloseTo(4096, 1)
+})
+
+test('centers each marked change, shows source pixels and restores the manual zoom', async ({
+  page,
+}) => {
+  await openMarkedComparison(page, 3840)
   const maps = page.getByTestId('difference-regions-overlay')
   await expect(maps.first().locator('g')).toHaveCount(2)
   const video = page.locator('img[data-track="a"]').first()
