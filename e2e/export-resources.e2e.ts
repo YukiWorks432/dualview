@@ -513,6 +513,9 @@ async function openVideoTransitions(page: Page, sourceB: string) {
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()
   await upload(page, 'A', path.join(process.cwd(), 'e2e/fixtures/transition-red.webm'))
   await upload(page, 'B', path.join(process.cwd(), 'e2e/fixtures', sourceB))
+  // 動画の読み込み後、両方の先頭フレームが表示されてから書き出す。
+  await waitForSurface(page, 'A')
+  await waitForSurface(page, 'B')
   await page.getByTitle('Export (E)').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('tab', { name: 'FX', exact: true }).click()
