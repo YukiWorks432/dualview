@@ -1,4 +1,4 @@
-import { Check, Circle, Diamond, Flag, Undo2 } from 'lucide-react'
+import { Check, Circle, Diamond, Flag, Repeat, Square, Undo2 } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 
 import {
@@ -41,7 +41,17 @@ export function DifferenceReview() {
   const status = useTimelineDiffStore((state) => state.status)
   const message = useTimelineDiffStore((state) => state.message)
   const progress = useTimelineDiffStore(timelineDiffProgressLabel)
-  const time = usePlaybackStore((state) => (state.isPlaying ? null : state.currentTime))
+  const paused = useTimelineDiffStore(
+    (state) =>
+      state.status === 'analyzing' &&
+      state.pausedForPlayback &&
+      state.previewPriorityUntil === Infinity,
+  )
+  const scanPercent = useTimelineDiffStore((state) => state.progress)
+  const loop = usePlaybackStore((state) => state.reviewLoop)
+  const time = usePlaybackStore(
+    (state) => state.reviewLoop?.time ?? (state.isPlaying ? null : state.currentTime),
+  )
   const [filter, setFilter] = useState<Filter>('all')
   const list = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -98,6 +108,29 @@ export function DifferenceReview() {
     anchor.current = { time, top: row.offsetTop - container.scrollTop, filter }
   }, [activeId, selected, filter, time, rows.length])
 
+  useLayoutEffect(() => {
+    if (!loop) return
+    // 保留の自動解除で一覧から外れた場合も、区間の変化を優先する。
+    if (active && (active.startTime !== loop.start || active.endTime !== loop.end))
+      inspectTimelineDiff(loop.time)
+    else if (!interval) usePlaybackStore.getState().pause()
+  }, [loop, active, interval])
+
+  useLayoutEffect(
+    () => () => {
+      const playback = usePlaybackStore.getState()
+      if (playback.reviewLoop) playback.pause()
+    },
+    [],
+  )
+
+  function toggleLoop() {
+    if (loop) inspectTimelineDiff(loop.time)
+    else if (interval && time !== null)
+      usePlaybackStore.getState().playReviewLoop(interval.startTime, interval.endTime, time)
+    list.current?.focus({ preventScroll: true })
+  }
+
   function inspect(row: Row) {
     list.current?.focus({ preventScroll: true })
     inspectTimelineDiff(row.time)
@@ -105,11 +138,13 @@ export function DifferenceReview() {
 
   function decide(mark: ReviewMark) {
     if (!interval) return
+    if (loop) usePlaybackStore.getState().pause()
     markInterval(interval, mark)
     const nextState = filter === 'held' ? 'held' : 'pending'
     const remaining = rows.filter((row) => row !== current && row.state === nextState)
     const next = remaining.find((row) => row.time > current.time) ?? remaining[0]
     if (next) inspect(next)
+    else if (loop) toggleLoop()
     else list.current?.focus({ preventScroll: true })
   }
 
@@ -118,17 +153,29 @@ export function DifferenceReview() {
       aria-label="Difference review"
       className="flex min-h-0 flex-1 flex-col gap-2 px-3 py-3 text-xs text-text-primary"
     >
-      <div className="flex flex-wrap items-center justify-between gap-1">
-        <h2 className="font-semibold">Review</h2>
-        <span className="text-text-secondary tabular-nums">
+      <div className="flex items-center justify-between gap-1 tabular-nums">
+        <h2 className="font-semibold">
           {status === 'complete'
             ? 'Scan complete'
-            : status === 'analyzing'
-              ? 'Scanning ' + progress
-              : status === 'partial'
-                ? 'Partial · ' + progress
-                : null}
+            : status === 'partial'
+              ? 'Partial scan'
+              : paused
+                ? 'Scan paused'
+                : status === 'analyzing'
+                  ? 'Scanning'
+                  : 'Scan'}
+        </h2>
+        <span className="text-text-secondary">
+          {progress} · {confirmed.length} confirmed
         </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label="Scan progress"
+        aria-valuenow={scanPercent}
+        className="h-1 shrink-0 overflow-hidden rounded-full bg-surface-hover"
+      >
+        <div className="h-full bg-accent" style={{ width: scanPercent + '%' }} />
       </div>
       <div className="flex items-center justify-between tabular-nums">
         <span>
@@ -170,7 +217,7 @@ export function DifferenceReview() {
         role="listbox"
         tabIndex={0}
         aria-label="Review differences"
-        aria-keyshortcuts="Enter Shift+Enter ArrowDown ArrowUp"
+        aria-keyshortcuts="Space Enter Shift+Enter ArrowDown ArrowUp"
         aria-activedescendant={current ? activeId : undefined}
         className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] rounded-md focus-visible:outline-2 focus-visible:outline-accent"
         onScroll={(event) => {
@@ -182,7 +229,13 @@ export function DifferenceReview() {
         onKeyDown={(event) => {
           if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing)
             return
-          if (event.key === 'Enter') {
+          if (event.key === ' ' && !event.shiftKey) {
+            event.preventDefault()
+            if (!event.repeat && interval) toggleLoop()
+          } else if (event.key === 'Escape' && loop) {
+            event.preventDefault()
+            toggleLoop()
+          } else if (event.key === 'Enter') {
             event.preventDefault()
             if (event.repeat) return
             if (current) decide(event.shiftKey ? 'held' : 'reviewed')
@@ -273,6 +326,17 @@ export function DifferenceReview() {
             'Select a difference to review'
           )}
         </div>
+        <button
+          type="button"
+          disabled={!interval}
+          onClick={toggleLoop}
+          aria-pressed={!!loop}
+          className="surface-control ui-radius-sm flex h-7 items-center justify-center gap-1.5 border aria-pressed:border-accent disabled:opacity-50"
+        >
+          {loop ? <Square className="size-3" /> : <Repeat className="size-3.5" />}
+          {loop ? 'Stop loop' : 'Loop ±0.5 s'}{' '}
+          <kbd className="ml-1 text-[10px] text-text-muted">Space</kbd>
+        </button>
         <div className="flex gap-1.5">
           <button
             type="button"

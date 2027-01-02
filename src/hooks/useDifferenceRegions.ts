@@ -320,7 +320,8 @@ export function useDifferenceRegions({
       setResult({
         signature: runSignature,
         regions: response.regions,
-        aspectRatio: analysisDimensions.aspectRatio,
+        // 解析用に整数へ丸めた縮小サイズは使わず、差分枠と等倍表示を素材 A に合わせる。
+        aspectRatio: dimensionsA.width / dimensionsA.height,
       })
       setRuntime(
         response.regions.length > 0

@@ -13,7 +13,7 @@ export function mountTimelineDiffProgressFixture() {
   document.body.append(host)
   createRoot(host).render(
     <>
-      <TimelineDiffControls />
+      <TimelineDiffControls onOpenReview={() => {}} />
       <TimelineDiffLane duration={10} pixelsPerSecond={160} />
     </>,
   )

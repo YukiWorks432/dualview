@@ -3,7 +3,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { countPlaybackRender } from '@/lib/playbackRenderDiagnostic'
 
 import { Header } from './components/layout/Header'
-import { Sidebar } from './components/layout/Sidebar'
+import { Sidebar, type SidebarTab } from './components/layout/Sidebar'
 import { ImportActivity } from './components/media/ImportActivity'
 import { PreviewCanvas, type PreviewCanvasHandle } from './components/preview/PreviewCanvas'
 import { ProjectSelector } from './components/project'
@@ -39,6 +39,7 @@ export default function App() {
 
   const [isExportOpen, setIsExportOpen] = useState(false)
   const [isTimelineVisible, setIsTimelineVisible] = useState(true)
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('media')
   const [isSidebarVisible, setIsSidebarVisible] = useState(true)
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false)
   const [isProjectSelectorOpen, setIsProjectSelectorOpen] = useState(false)
@@ -337,6 +338,8 @@ export default function App() {
           {/* Mobile sidebar drawer (only renders when open) */}
           {isMobileSidebarOpen && (
             <Sidebar
+              activeTab={sidebarTab}
+              setActiveTab={setSidebarTab}
               isMobileOpen={true}
               onMobileClose={() => setIsMobileSidebarOpen(false)}
               onOpenProjects={() => setIsProjectSelectorOpen(true)}
@@ -344,21 +347,24 @@ export default function App() {
           )}
 
           {/* Desktop sidebar */}
-          {isSidebarVisible ? (
-            <Sidebar
-              onCollapse={() => setIsSidebarVisible(false)}
-              onOpenProjects={() => setIsProjectSelectorOpen(true)}
-            />
-          ) : (
-            /* Collapsed sidebar - click to expand (desktop only) */
-            <div
-              onClick={() => setIsSidebarVisible(true)}
-              className="surface-control w-8 border-r border-border cursor-pointer flex items-center justify-center group transition-colors hide-mobile"
-              title={comparisonMode === 'audio' ? 'Open Sidebar' : 'Open Sidebar (B)'}
-            >
-              <span className="text-text-muted group-hover:text-text-primary text-lg">→</span>
-            </div>
-          )}
+          {!isMobileSidebarOpen &&
+            (isSidebarVisible ? (
+              <Sidebar
+                activeTab={sidebarTab}
+                setActiveTab={setSidebarTab}
+                onCollapse={() => setIsSidebarVisible(false)}
+                onOpenProjects={() => setIsProjectSelectorOpen(true)}
+              />
+            ) : (
+              /* Collapsed sidebar - click to expand (desktop only) */
+              <div
+                onClick={() => setIsSidebarVisible(true)}
+                className="surface-control w-8 border-r border-border cursor-pointer flex items-center justify-center group transition-colors hide-mobile"
+                title={comparisonMode === 'audio' ? 'Open Sidebar' : 'Open Sidebar (B)'}
+              >
+                <span className="text-text-muted group-hover:text-text-primary text-lg">→</span>
+              </div>
+            ))}
 
           <main className="flex-1 flex flex-col overflow-hidden relative">
             <PreviewCanvas
@@ -366,7 +372,15 @@ export default function App() {
               canvasRef={canvasRef}
               isTimelineVisible={isTimelineVisible}
             />
-            {isTimelineVisible && <Timeline />}
+            {isTimelineVisible && (
+              <Timeline
+                onOpenReview={() => {
+                  setSidebarTab('review')
+                  if (window.matchMedia('(max-width: 768px)').matches) setIsMobileSidebarOpen(true)
+                  else setIsSidebarVisible(true)
+                }}
+              />
+            )}
 
             {/* Timeline toggle button */}
             <button

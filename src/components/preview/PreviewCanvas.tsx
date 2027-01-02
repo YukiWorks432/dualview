@@ -8,6 +8,7 @@ import { FlickerComparison } from '../comparison/FlickerComparison'
 import { SideBySide } from '../comparison/SideBySide'
 import { SliderComparison } from '../comparison/SliderComparison'
 import { SplitScreen } from '../comparison/SplitScreen'
+import { DifferencePreview } from './DifferencePreview'
 
 const DifferenceHeatmap = lazy(() =>
   import('../comparison/DifferenceHeatmap').then((module) => ({
@@ -112,6 +113,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
           </Suspense>
         </div>
 
+        <DifferencePreview container={containerRef} />
         <canvas ref={exportCanvasRef} className="hidden" width={1920} height={1080} />
         {canvasRef && <canvas ref={canvasRef} className="hidden" width={1920} height={1080} />}
       </div>

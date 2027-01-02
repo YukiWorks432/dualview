@@ -51,7 +51,7 @@ import { TimelineClip } from './TimelineClip'
 import { TimelineDiffControls } from './TimelineDiffControls'
 import { TimelineDiffLane } from './TimelineDiffLane'
 
-export function Timeline() {
+export function Timeline({ onOpenReview }: { onOpenReview: () => void }) {
   if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('Timeline')
   const containerRef = useRef<HTMLDivElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
@@ -731,7 +731,7 @@ export function Timeline() {
         </div>
       </ElevatedSurface>
 
-      <TimelineDiffControls />
+      <TimelineDiffControls onOpenReview={onOpenReview} />
 
       {/* 比較操作が折り返しても、目盛り・差分・2トラックと追加ボタンが収まる高さを確保する。 */}
       <div className="flex-1 md:basis-58 flex overflow-hidden">

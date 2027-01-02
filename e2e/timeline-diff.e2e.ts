@@ -401,7 +401,7 @@ test('continues a 4K AVC comparison automatically after playback takes priority'
     usePlaybackStore.getState().play()
     startTimelineDiffAnalysis()
   })
-  await expect(actions).toContainText('Preview priority')
+  await expect(actions).toContainText('Preview priority · Scan resumes after playback')
   await page.waitForFunction(() =>
     Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-track]')).some(
       (video) => video.currentTime > 0.25,
@@ -701,6 +701,165 @@ test('keeps a one-frame change and exposes its exact interval on hover', async (
   )
   await lane.hover({ position: { x: (0.375 / 0.75) * laneWidth, y: 16 } })
   await expect(lane).toHaveAttribute('title', /0\.250–0\.500s.*100\.00%/)
+})
+
+async function openBriefComparison(page: import('@playwright/test').Page) {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'difference-a.webm')
+  await uploadToTrack(page, 'Media B', 'difference-brief.webm')
+  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+}
+
+test('keeps the cached A/B and mask visible until both selected frames are ready', async ({
+  page,
+}) => {
+  await openBriefComparison(page)
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  const row = page.getByRole('option', { name: /00:00.25/ })
+  const preview = page.getByRole('status', { name: 'Cached difference preview' })
+  const video = page.locator('video[data-track="b"]').first()
+  // B のシークだけを保留し、A が表示されても縮小画像が残ることを確かめる。
+  await video.evaluate((element) =>
+    Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+  )
+  await row.click()
+  await expect(preview).toContainText('Preview')
+  await expect
+    .poll(() =>
+      preview.locator('img').evaluateAll((images: HTMLImageElement[]) =>
+        images.map((image) => {
+          if (!image.complete || !image.naturalWidth) return null
+          const ctx = new OffscreenCanvas(1, 1).getContext('2d')!
+          ctx.drawImage(image, 0, 0, 1, 1)
+          return ctx.getImageData(0, 0, 1, 1).data[0] > 220 ? 'white' : 'black'
+        }),
+      ),
+    )
+    .toEqual(['black', 'white', 'white'])
+  await expect(page.locator('video[data-track="a"]').first()).toHaveJSProperty('currentTime', 0.375)
+  await expect(preview).toBeVisible()
+  await video.evaluate((element) => {
+    Reflect.deleteProperty(element, 'seeking')
+    element.dispatchEvent(new Event('seeked'))
+  })
+  await expect(preview).toBeHidden({ timeout: 2000 })
+  await expect(video).toHaveJSProperty('currentTime', 0.375)
+  await video.evaluate((element) =>
+    Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+  )
+  // 先読みした時刻を選んだ後に、確定区間のピークが別の時刻に移る。
+  await prepareOverview(page)
+  await page.getByRole('option', { name: /Candidate/ }).click()
+  await expect(preview).toBeVisible()
+  await moveOverviewPeak(page)
+  await expect(page.getByRole('option', { name: /00:00.00/ })).toBeVisible()
+  await expect(preview).toContainText('00:00.37', { timeout: 1000 })
+  const list = page.getByRole('listbox')
+  await list.press('Space')
+  await expect(page.getByRole('button', { name: /Stop loop/ })).toBeVisible()
+  await expect(preview).toBeHidden()
+  await list.press('Space')
+  expect(
+    await page.evaluate(async () => {
+      const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+      return usePlaybackStore.getState().currentTime
+    }),
+  ).toBe(0.375)
+})
+
+async function prepareOverview(page: import('@playwright/test').Page) {
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    const store = useTimelineDiffStore.getState()
+    const thumbnail = store.thumbnails.get(0.375)!
+    store.beginAnalysis('scan', 'candidate')
+    store.receiveOverview('scan', 1, store.frames[1], {
+      colorThreshold: store.colorThreshold,
+      entries: [thumbnail],
+    })
+    store.receiveOverview('scan', 2, store.frames[2])
+  })
+}
+
+async function moveOverviewPeak(page: import('@playwright/test').Page) {
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    useTimelineDiffStore.getState().receiveFrames(
+      'scan',
+      {
+        startIndex: 0,
+        frames: [
+          { startTime: 0, endTime: 0.25, sampleTime: 0.125, differenceRate: 1, status: 'compared' },
+          {
+            startTime: 0.25,
+            endTime: 0.5,
+            sampleTime: 0.375,
+            differenceRate: 0.5,
+            status: 'compared',
+          },
+        ],
+      },
+      3,
+    )
+  })
+}
+
+test('previews the image still shown in Overview if the peak moves before the click', async ({
+  page,
+}) => {
+  await openBriefComparison(page)
+  await prepareOverview(page)
+  await page
+    .locator('video[data-track="b"]')
+    .first()
+    .evaluate((element) =>
+      Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+    )
+  await page.getByRole('button', { name: /Overview: 1 likely/ }).click()
+  const item = page.getByRole('menuitem', { name: /00:00.37/ })
+  await expect(item.getByRole('img')).toHaveCount(3)
+  await moveOverviewPeak(page)
+  await item.click()
+  const preview = page.getByRole('status', { name: 'Cached difference preview' })
+  await expect(preview).toContainText('00:00.37', { timeout: 1500 })
+  await expect(preview.locator('img')).toHaveCount(3)
+})
+
+test('keeps the preview during a Split Screen seek and dismisses it on navigation', async ({
+  page,
+}) => {
+  await openBriefComparison(page)
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import('/src/stores/projectStore.ts')
+    useProjectStore.getState().setComparisonMode('split')
+  })
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  await page
+    .locator('video[data-frame-source-media-id]')
+    .nth(1)
+    .evaluate((element) =>
+      Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
+    )
+  await page.getByRole('option', { name: /00:00.25/ }).click()
+  const preview = page.getByRole('status', { name: 'Cached difference preview' })
+  await expect(preview).toContainText('00:00.37', { timeout: 1500 })
+  await page.getByTitle('Go to start (Home)').click()
+  await expect(preview).toBeHidden({ timeout: 1500 })
+
+  // 分割した素材の後半へ移ると、先頭クリップではなく選択位置の映像が表示される。
+  const rightId = await page.evaluate(async () => {
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const { usePlaybackStore } = await import('/src/stores/playbackStore.ts')
+    const state = useTimelineStore.getState()
+    const left = state.tracks.find((track) => track.type === 'a')!.clips[0]
+    const right = state.splitClip(left.id, 0.25)!
+    usePlaybackStore.getState().seek(0.375, { exact: true })
+    return right.id
+  })
+  const a = page.locator('video[data-track="a"]').first()
+  await expect(a).toHaveAttribute('data-frame-source-clip-id', rightId)
+  await expect(a).toHaveJSProperty('currentTime', 0.375)
 })
 
 test('shows peak thumbnails before analysis completes, seeks and clears them on replacement', async ({

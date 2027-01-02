@@ -12,7 +12,7 @@ import {
   Save,
   ExternalLink,
 } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useEffect } from 'react'
 
 import { countPlaybackRender } from '../../lib/playbackRenderDiagnostic'
 import { cn } from '../../lib/utils'
@@ -35,18 +35,26 @@ const tabs = [
   ['settings', 'Settings', Settings],
   ['review', 'Review', ListChecks],
 ] as const
-type Tab = (typeof tabs)[number][0]
+export type SidebarTab = (typeof tabs)[number][0]
 
 interface SidebarProps {
+  activeTab: SidebarTab
+  setActiveTab: (tab: SidebarTab) => void
   onCollapse?: () => void
   isMobileOpen?: boolean
   onMobileClose?: () => void
   onOpenProjects?: () => void
 }
 
-export function Sidebar({ onCollapse, isMobileOpen, onMobileClose, onOpenProjects }: SidebarProps) {
+export function Sidebar({
+  activeTab,
+  setActiveTab,
+  onCollapse,
+  isMobileOpen,
+  onMobileClose,
+  onOpenProjects,
+}: SidebarProps) {
   if (import.meta.env.VITE_PLAYBACK_RENDER_DIAGNOSTIC === '1') countPlaybackRender('Sidebar')
-  const [activeTab, setActiveTab] = useState<Tab>('media')
   const { saveCurrentProject, saveStatus, projectMetadata } = usePersistenceStore()
   const {
     comparisonMode,

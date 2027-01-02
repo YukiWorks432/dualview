@@ -16,6 +16,7 @@ import { useProjectStore } from '../../stores/projectStore'
 import { useTimelineStore } from '../../stores/timelineStore'
 import { VideoSurface } from '../media/VideoSurface'
 import { DifferenceRegionsOverlay } from './DifferenceRegionsOverlay'
+import { useRegionZoom } from './useRegionZoom'
 
 interface VideoBounds {
   left: number
@@ -254,7 +255,8 @@ export function SliderComparison() {
   }, [isDragging, handleMouseMove, handleTouchMove])
 
   const isVertical = sliderOrientation === 'vertical'
-  const transformStyle = getTransformStyle()
+  const regionZoom = useRegionZoom(containerRef, difference, mediaA?.width)
+  const transformStyle = regionZoom.transform ?? getTransformStyle()
 
   useKeyboardShortcuts('slider', (e) => {
     if (!isPlainShortcut(e)) return
@@ -273,8 +275,8 @@ export function SliderComparison() {
       // Horizontal slider - clip from left
       return {
         position: 'absolute' as const,
-        left: videoBounds.left,
-        top: videoBounds.top,
+        left: 0,
+        top: 0,
         width: (sliderPosition / 100) * videoBounds.width,
         height: videoBounds.height,
         overflow: 'hidden' as const,
@@ -283,8 +285,8 @@ export function SliderComparison() {
       // Vertical slider - clip from top
       return {
         position: 'absolute' as const,
-        left: videoBounds.left,
-        top: videoBounds.top,
+        left: 0,
+        top: 0,
         width: videoBounds.width,
         height: (sliderPosition / 100) * videoBounds.height,
         overflow: 'hidden' as const,
@@ -309,10 +311,12 @@ export function SliderComparison() {
     <div
       ref={containerRef}
       className="relative w-full h-full bg-black overflow-hidden select-none"
-      onWheel={containerProps.onWheel}
+      onDoubleClick={regionZoom.onDoubleClick}
+      onWheel={regionZoom.transform ? regionZoom.restore : containerProps.onWheel}
     >
       {/* Zoom indicator (IMG-002) */}
-      {zoom > 1 && (
+      {regionZoom.controls}
+      {!regionZoom.transform && zoom > 1 && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 ui-radius-md bg-black/70 backdrop-blur-sm px-3 py-1 flex items-center gap-2">
           <span className="text-xs text-foreground font-medium">{Math.round(zoom * 100)}%</span>
           <button
@@ -327,100 +331,100 @@ export function SliderComparison() {
         </div>
       )}
 
-      {/* Video B (background layer) - full size */}
-      {/* Show mediaB, or mediaA with low opacity if only A is uploaded */}
-      {videoBounds && (
-        <div
-          className="absolute"
-          style={{
-            ...transformStyle,
-            left: videoBounds.left,
-            top: videoBounds.top,
-            width: videoBounds.width,
-            height: videoBounds.height,
-            opacity: mediaB ? 1 : mediaA ? 0.3 : 1,
-          }}
-        >
-          {mediaB || mediaA ? (
-            (mediaB || mediaA)!.type === 'video' ? (
-              <VideoSurface
-                ref={videoBRef}
-                media={(mediaB || mediaA)!}
-                clip={mediaB ? activeClipB || firstClipB : activeClipA || firstClipA}
-                className="w-full h-full object-contain"
-                dataTrack="b"
-                onFrameReady={difference.notifyFrameReady}
-              />
-            ) : (
-              <img
-                ref={imgBRef}
-                src={(mediaB || mediaA)!.url || undefined}
-                className="w-full h-full object-contain"
-                alt="B"
-                data-track="b"
-                draggable={false}
-                onLoad={difference.notifyFrameReady}
-              />
-            )
-          ) : null}
-        </div>
-      )}
-
-      {/* Video A (clipped layer) - uses overflow:hidden for performance */}
-      {/* Show mediaA, or mediaB with low opacity if only B is uploaded */}
-      {videoBounds && (
-        <div
-          style={{
-            ...clipperStyle,
-            ...transformStyle,
-            transformOrigin: `${videoBounds.width / 2}px ${videoBounds.height / 2}px`,
-            opacity: mediaA ? 1 : mediaB ? 0.3 : 1,
-          }}
-        >
-          <div style={clippedMediaStyle}>
-            {mediaA || mediaB ? (
-              (mediaA || mediaB)!.type === 'video' ? (
+      {/* 拡大中も A・B と差分枠を共通の映像範囲に収め、余白側に B を出さない。 */}
+      <div
+        className="absolute"
+        style={{ ...videoBounds, overflow: regionZoom.transform ? 'hidden' : 'visible' }}
+      >
+        {/* Video B (background layer) - full size */}
+        {/* Show mediaB, or mediaA with low opacity if only A is uploaded */}
+        {videoBounds && (
+          <div
+            className="absolute"
+            style={{
+              ...transformStyle,
+              inset: 0,
+              opacity: mediaB ? 1 : mediaA ? 0.3 : 1,
+            }}
+          >
+            {mediaB || mediaA ? (
+              (mediaB || mediaA)!.type === 'video' ? (
                 <VideoSurface
-                  ref={videoARef}
-                  media={(mediaA || mediaB)!}
-                  clip={mediaA ? activeClipA || firstClipA : activeClipB || firstClipB}
+                  ref={videoBRef}
+                  media={(mediaB || mediaA)!}
+                  clip={mediaB ? activeClipB || firstClipB : activeClipA || firstClipA}
                   className="w-full h-full object-contain"
-                  dataTrack="a"
+                  dataTrack="b"
                   onFrameReady={difference.notifyFrameReady}
                 />
               ) : (
                 <img
-                  ref={imgARef}
-                  src={(mediaA || mediaB)!.url || undefined}
+                  ref={imgBRef}
+                  src={(mediaB || mediaA)!.url || undefined}
                   className="w-full h-full object-contain"
-                  alt="A"
-                  data-track="a"
+                  alt="B"
+                  data-track="b"
                   draggable={false}
                   onLoad={difference.notifyFrameReady}
                 />
               )
             ) : null}
           </div>
-        </div>
-      )}
+        )}
 
-      {videoBounds && difference.regions.length > 0 && (
-        <div
-          className="pointer-events-none absolute z-10"
-          style={{
-            ...transformStyle,
-            left: videoBounds.left,
-            top: videoBounds.top,
-            width: videoBounds.width,
-            height: videoBounds.height,
-          }}
-        >
-          <DifferenceRegionsOverlay
-            regions={difference.regions}
-            aspectRatio={difference.aspectRatio}
-          />
-        </div>
-      )}
+        {/* Video A (clipped layer) - uses overflow:hidden for performance */}
+        {/* Show mediaA, or mediaB with low opacity if only B is uploaded */}
+        {videoBounds && (
+          <div
+            style={{
+              ...clipperStyle,
+              ...(!regionZoom.transform && transformStyle),
+              transformOrigin: `${videoBounds.width / 2}px ${videoBounds.height / 2}px`,
+              opacity: mediaA ? 1 : mediaB ? 0.3 : 1,
+            }}
+          >
+            <div style={{ ...clippedMediaStyle, ...regionZoom.transform }}>
+              {mediaA || mediaB ? (
+                (mediaA || mediaB)!.type === 'video' ? (
+                  <VideoSurface
+                    ref={videoARef}
+                    media={(mediaA || mediaB)!}
+                    clip={mediaA ? activeClipA || firstClipA : activeClipB || firstClipB}
+                    className="w-full h-full object-contain"
+                    dataTrack="a"
+                    onFrameReady={difference.notifyFrameReady}
+                  />
+                ) : (
+                  <img
+                    ref={imgARef}
+                    src={(mediaA || mediaB)!.url || undefined}
+                    className="w-full h-full object-contain"
+                    alt="A"
+                    data-track="a"
+                    draggable={false}
+                    onLoad={difference.notifyFrameReady}
+                  />
+                )
+              ) : null}
+            </div>
+          </div>
+        )}
+
+        {videoBounds && difference.regions.length > 0 && (
+          <div
+            className="pointer-events-none absolute z-10"
+            style={{
+              ...transformStyle,
+              inset: 0,
+            }}
+          >
+            <DifferenceRegionsOverlay
+              regions={difference.regions}
+              aspectRatio={difference.aspectRatio}
+            />
+          </div>
+        )}
+      </div>
 
       {/* Hidden file inputs for click-to-upload (supports multiple files) */}
       <input
