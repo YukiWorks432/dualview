@@ -61,6 +61,21 @@ test('keeps a selected result in the same slot while earlier intervals arrive', 
   await expect(dialog).toBeHidden()
 })
 
+test('shows earlier results even if all intervals fit on one page', async ({ page }) => {
+  await start(page)
+  await receive(page, [290])
+  await page.getByRole('button', { name: 'Next highlighted interval' }).click()
+  await page.getByRole('button', { name: 'Difference list' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Difference list' })
+  const last = dialog.getByRole('button', { name: /Start 290\.000 s/ })
+  await expect(last).toBeFocused()
+  await receive(page, [3, 6])
+  await expect(dialog.getByRole('listitem').first()).toContainText('290.000 s')
+  await dialog.getByRole('button', { name: 'Previous page' }).click()
+  await expect(dialog.getByRole('button', { name: /Start 3\.000 s/ })).toBeFocused()
+  await expect(dialog.getByRole('button', { name: /Start 6\.000 s/ })).toBeVisible()
+})
+
 test('review distinguishes samples, tracks the selected frame and advances through unreviewed intervals', async ({
   page,
 }) => {
@@ -118,10 +133,10 @@ test('preview remains visible when results earlier than the current selection ar
   await list.getByRole('option').click()
   await expect(active).toContainText('Candidate')
   const top = (await active.boundingBox())!.y
-  await receive(
-    page,
-    [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 290],
-  )
+  await receive(page, [1])
+  await expect(list.getByRole('option')).toHaveCount(2)
+  expect(Math.abs((await active.boundingBox())!.y - top)).toBeLessThan(1)
+  await receive(page, [3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 290])
   await expect(active).toContainText('04:50.00')
   expect(Math.abs((await active.boundingBox())!.y - top)).toBeLessThan(1)
   await expect(active).toBeInViewport({ ratio: 1 })

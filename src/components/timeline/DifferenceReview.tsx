@@ -81,7 +81,8 @@ export function DifferenceReview() {
     if (!container) return
     const before = container.scrollTop
     container.style.paddingBottom = ''
-    if (!row) {
+    const last = container.lastElementChild
+    if (!row || !(last instanceof HTMLElement)) {
       anchor.current = null
       return
     }
@@ -89,7 +90,7 @@ export function DifferenceReview() {
     if (anchor.current?.time === time && anchor.current.filter === filter) {
       // 最後の候補を先に開いたときは、その下の余白も確保して位置を保つ。
       const target = before + top - anchor.current.top
-      const space = target + container.clientHeight - container.scrollHeight
+      const space = target + container.clientHeight - (last.offsetTop + last.offsetHeight)
       if (space > 0) container.style.paddingBottom = Math.ceil(space) + 'px'
       container.scrollTop = target
     } else {

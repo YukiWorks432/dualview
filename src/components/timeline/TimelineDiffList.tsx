@@ -165,7 +165,7 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
           No highlighted intervals at the current thresholds.
         </p>
       ) : null}
-      {lastPage > 0 && (
+      {(first > 0 || first + rows.length < segments.length) && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <button
             type="button"
