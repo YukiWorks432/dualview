@@ -166,6 +166,9 @@ async function performExtraction(
 
     const frames: FilmstripFrame[] = []
     let input: import('mediabunny').Input | null = null
+    let waitForPresentation = false
+    let frameCallback: number | null = null
+    let seekComplete = false
     let currentFrame = 0
     let isResolved = false
     let idleId: number | null = null
@@ -176,6 +179,7 @@ async function performExtraction(
     // Cleanup function to properly release resources
     const cleanup = () => {
       input?.dispose()
+      if (frameCallback !== null) video.cancelVideoFrameCallback(frameCallback)
       video.removeEventListener('loadedmetadata', handleLoadedMetadata)
       video.removeEventListener('seeked', handleSeeked)
       video.removeEventListener('error', handleError)
@@ -234,11 +238,23 @@ async function performExtraction(
         }
         seekYieldUntil = null
       }
-      const time = frameTimes[currentFrame]
-      video.currentTime = time
+      // 4K AVCではシーク完了後にも直前の画像が残る。表示通知が先に届く場合もある。
+      seekComplete = false
+      if (waitForPresentation) {
+        frameCallback = video.requestVideoFrameCallback(() => {
+          frameCallback = null
+          if (seekComplete) drawFrame()
+        })
+      }
+      video.currentTime = frameTimes[currentFrame]
     }
 
     const handleSeeked = () => {
+      seekComplete = true
+      if (frameCallback === null) drawFrame()
+    }
+
+    const drawFrame = () => {
       if (isResolved) return
 
       try {
@@ -295,6 +311,7 @@ async function performExtraction(
       input = new Input({ formats: ALL_FORMATS, source: new BlobSource(source) })
       const track = await input.getPrimaryVideoTrack()
       if (!track || (await track.getCodec()) !== 'avc' || isResolved) return
+      waitForPresentation = typeof video.requestVideoFrameCallback === 'function'
       const sink = new VideoSampleSink(track, { hardwareAcceleration: 'prefer-software' })
       const canvas = document.createElement('canvas')
       canvas.width = config.thumbnailWidth
