@@ -42,8 +42,22 @@ export function DifferencePreview({ container }: { container: RefObject<HTMLDivE
       if (ready || performance.now() >= deadline) finish()
       else frame = requestAnimationFrame(check)
     }
+    // ProRes は描画が完了した時点で再判定し、次の描画更新まで縮小画像を残さない。
+    const presented = new MutationObserver(() => {
+      cancelAnimationFrame(frame)
+      check()
+    })
+    if (container.current) {
+      presented.observe(container.current, {
+        subtree: true,
+        attributeFilter: ['data-frame-presented-generation'],
+      })
+    }
     check()
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      presented.disconnect()
+      cancelAnimationFrame(frame)
+    }
   }, [container, preview, time])
 
   if (!preview || time === null) return null

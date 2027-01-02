@@ -158,7 +158,7 @@ export function useDifferenceRegions({
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
   }, [])
 
-  useEffect(() => {
+  const analyze = useCallback(() => {
     requestIdRef.current += 1
     const requestId = requestIdRef.current
 
@@ -349,7 +349,6 @@ export function useDifferenceRegions({
     clipB,
     analysisTime,
     enabled,
-    frameRevision,
     isExporting,
     isPlaying,
     noiseFilter,
@@ -358,8 +357,28 @@ export function useDifferenceRegions({
     sourceARef,
     sourceBRef,
     signature,
-    visibilityRevision,
   ])
+
+  useEffect(() => {
+    // ProRes の原画を描画する前に差分枠用の同期読み出しを始めると、縮小画像が残る。
+    const hasProRes =
+      sourceARef.current instanceof HTMLCanvasElement ||
+      sourceBRef.current instanceof HTMLCanvasElement
+    if (!hasProRes || !enabled || isPlaying || isExporting || document.hidden) return analyze()
+
+    let timer: number | undefined
+    let stop: (() => void) | undefined
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        stop = analyze()
+      }, 0)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+      stop?.()
+    }
+  }, [analyze, enabled, isPlaying, isExporting, sourceARef, sourceBRef])
 
   const hasCurrentResult = !isPlaying && result.signature === signature
 

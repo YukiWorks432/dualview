@@ -55,7 +55,7 @@ async function overlaysStayAlignedWithSources(page: import('@playwright/test').P
   })
 }
 
-test('shows difference regions only while playback is paused', async ({ page }) => {
+async function observeRegionAnalysis(page: import('@playwright/test').Page) {
   await page.addInitScript(() => {
     const counters = { analysisRequests: 0, mediaSourceDraws: 0 }
     Object.defineProperty(window, '__differenceRegionsTestCounters', { value: counters })
@@ -113,6 +113,62 @@ test('shows difference regions only while playback is paused', async ({ page }) 
       },
     })
   })
+}
+
+test('ProRes は両方の原画を差分枠の画素読み出しより先に表示する', async ({ page }) => {
+  await observeRegionAnalysis(page)
+  await page.goto('/')
+  await page.getByRole('tab', { name: 'Side by Side comparison mode' }).click()
+  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
+  await uploadToTrack(page, 'Media A', 'playback-colors.mov')
+  await uploadToTrack(page, 'Media B', 'difference-b.mov')
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  const row = page.getByRole('option', { name: /00:00\.00/ }).first()
+  await expect(row.locator('img')).toHaveCount(3)
+  const overlays = page.getByTestId('difference-regions-overlay')
+  await expect(overlays).toHaveCount(2)
+
+  // 経過ミリ秒には依存せず、選択した2枚が揃った最初の描画更新で調べる。
+  const handoff = await row.evaluate((item: HTMLElement) => {
+    const sources = Array.from(document.querySelectorAll<HTMLCanvasElement>('canvas[data-track]'))
+    const old = sources.map((source) => source.dataset.framePresentedGeneration)
+    const counters = window.__differenceRegionsTestCounters
+    const before = counters.mediaSourceDraws
+    const preview = () => document.querySelector('[aria-label="Cached difference preview"]')
+    let loading = false
+    const observer = new MutationObserver(() => {
+      if (preview()) loading = true
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    item.click()
+    return new Promise((resolve) => {
+      const check = () => {
+        if (
+          sources.every(
+            ({ dataset }, i) =>
+              dataset.frameReady === 'true' &&
+              dataset.framePresentedGeneration !== old[i] &&
+              dataset.framePresentedGeneration === dataset.frameSeekGeneration,
+          )
+        ) {
+          observer.disconnect()
+          resolve({
+            tracks: sources.map((source) => source.dataset.track).sort(),
+            loading,
+            preview: !!preview(),
+            reads: counters.mediaSourceDraws - before,
+          })
+        } else requestAnimationFrame(check)
+      }
+      requestAnimationFrame(check)
+    })
+  })
+  expect(handoff).toEqual({ tracks: ['a', 'b'], loading: true, preview: false, reads: 0 })
+  await expect(overlays).toHaveCount(2)
+})
+
+test('shows difference regions only while playback is paused', async ({ page }) => {
+  await observeRegionAnalysis(page)
 
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
