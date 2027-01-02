@@ -1,5 +1,5 @@
 import { List } from 'lucide-react'
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { requestTimelineDiffThumbnails } from '../../hooks/useTimelineDiff'
 import { findTimelineDiffSegmentAtTime } from '../../lib/media/timelineDiff'
@@ -199,13 +199,35 @@ function DifferenceListRows({ onSelect }: { onSelect: () => void }) {
   )
 }
 
+// 一覧で先読みした画像をプレビューでも同じ URL から表示する。最後の表示が閉じたら解放する。
+const imageUrls = new WeakMap<Blob, { url: string; users: number }>()
+
+function thumbnailRef(blob: Blob) {
+  return (image: HTMLImageElement | null) => {
+    if (!image) return
+    const shared = imageUrls.get(blob) ?? { url: URL.createObjectURL(blob), users: 0 }
+    shared.users++
+    imageUrls.set(blob, shared)
+    image.src = shared.url
+    return () => {
+      if (--shared.users === 0) {
+        imageUrls.delete(blob)
+        URL.revokeObjectURL(shared.url)
+      }
+    }
+  }
+}
+
 export const DifferenceThumbnails = memo(function DifferenceThumbnails({
   thumbnail,
   size = 'full',
+  preload = false,
 }: {
   thumbnail: TimelineDiffThumbnail
   size?: 'full' | 'menu' | 'sidebar' | 'preview'
+  preload?: boolean
 }) {
+  const refs = useMemo(() => thumbnail.images.map(thumbnailRef), [thumbnail])
   return (
     <span
       className={cn(
@@ -220,14 +242,10 @@ export const DifferenceThumbnails = memo(function DifferenceThumbnails({
       {['A', 'B', 'Difference mask'].map((label, index) => (
         <span key={label} className="grid gap-1 text-[10px] text-text-secondary">
           <img
-            ref={(image) => {
-              if (!image) return
-              const url = URL.createObjectURL(thumbnail.images[index])
-              image.src = url
-              return () => URL.revokeObjectURL(url)
-            }}
+            ref={refs[index]}
             alt={label}
-            loading={size === 'full' || size === 'preview' ? 'eager' : 'lazy'}
+            loading={preload || size === 'full' || size === 'preview' ? 'eager' : 'lazy'}
+            fetchPriority={preload ? 'high' : 'auto'}
             className={cn(
               'w-full bg-black/30 object-contain',
               size === 'preview'

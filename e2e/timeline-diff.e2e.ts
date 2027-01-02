@@ -723,8 +723,20 @@ test('keeps the cached A/B and mask visible until both selected frames are ready
   await video.evaluate((element) =>
     Object.defineProperty(element, 'seeking', { configurable: true, value: true }),
   )
+  const warm = row.locator('img[loading="eager"]')
+  await expect(warm).toHaveCount(3)
+  const urls = await warm.evaluateAll((images: HTMLImageElement[]) =>
+    images.map((image) => image.src),
+  )
   await row.click()
   await expect(preview).toContainText('Preview')
+  await expect
+    .poll(() =>
+      preview
+        .locator('img')
+        .evaluateAll((images: HTMLImageElement[]) => images.map((image) => image.src)),
+    )
+    .toEqual(urls)
   await expect
     .poll(() =>
       preview.locator('img').evaluateAll((images: HTMLImageElement[]) =>

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineDiffThumbnail } from '../lib/media/timelineDiffThumbnails'
 import { useTimelineDiffStore } from './timelineDiffStore'
@@ -418,6 +418,66 @@ describe('reviewing confirmed intervals', () => {
     expect([...read().reviewMarks]).toEqual([[5, 'reviewed']])
     store.markInterval(first, 'reviewed')
     expect(read().reviewMarks.has(1)).toBe(false)
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('restores only matching results even if a new decision precedes the later scan batches', () => {
+    const data = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: data.get.bind(data), setItem: data.set.bind(data) })
+    const store = setup()
+    const read = useTimelineDiffStore.getState
+    const source = { projectId: 'mv', signature: 'cut-1' }
+    const scan = (input = source) => {
+      store.beginAnalysis('second', 'file', input)
+      for (const startIndex of [1, 3, 5])
+        store.receiveFrames('second', { startIndex, frames: [frame(startIndex)] }, 6)
+    }
+    scan()
+    store.markInterval(read().segments[0], 'reviewed')
+    store.markInterval(read().segments[2], 'held')
+    store.markInterval(read().segments[2], 'held', '字幕')
+    scan({ ...source, projectId: 'other' })
+    expect(read().reviewMarks.size).toBe(0)
+    scan({ ...source, signature: 'cut-2' })
+    expect(read().reviewMarks.size).toBe(0)
+    store.beginAnalysis('partial', 'reloaded', source)
+    store.receiveFrames('partial', { startIndex: 3, frames: [frame(3)] }, 6)
+    expect(read().reviewMarks.size).toBe(0)
+    store.markInterval(read().segments[0], 'reviewed')
+    scan()
+    expect([...read().reviewMarks]).toEqual([
+      [1, 'reviewed'],
+      [3, 'reviewed'],
+      [5, 'held'],
+    ])
+    expect(read().reviewBook.entries.get(5)?.comment).toBe('字幕')
+    store.setAreaThreshold(0.05)
+    expect(read().reviewMarks.size).toBe(0)
+    store.setAreaThreshold(0.02)
+    expect(read().reviewMarks.size).toBe(3)
+    store.beginAnalysis('changed', 'reloaded', source)
+    store.receiveFrames(
+      'changed',
+      { startIndex: 5, frames: [{ ...frame(5), differenceRate: 0.7 }] },
+      6,
+    )
+    expect(read().reviewMarks.size).toBe(0)
+  })
+
+  it('keeps the decision available when browser storage fails', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('full')
+      },
+    })
+    const store = setup()
+    store.beginAnalysis('scan', 'video', { projectId: 'mv', signature: 'cut' })
+    store.receiveFrames('scan', { startIndex: 0, frames: [frame(0)] }, 1)
+    store.markInterval(useTimelineDiffStore.getState().segments[0], 'held')
+    expect(useTimelineDiffStore.getState().reviewMarks.get(0)).toBe('held')
+    expect(useTimelineDiffStore.getState().reviewBook.failed).toBe(true)
   })
 
   it('resets decisions on changed thresholds and new comparisons even for the same time range', () => {

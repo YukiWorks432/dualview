@@ -25,6 +25,7 @@ import {
   type MediaManifestEntry,
 } from '../lib/indexedDB'
 import { LatestRequestGate } from '../lib/media/requestGate'
+import { deleteReview } from '../lib/media/timelineReview'
 import { hasProjectDetails, parseProjectFile } from '../lib/projectFile'
 import {
   disposeProjectMedia,
@@ -577,6 +578,7 @@ export const usePersistenceStore = create<PersistenceStore>((set, get) => ({
 
     try {
       await enqueuePersistenceWrite(() => deleteProjectFromDB(projectId))
+      deleteReview(projectId)
 
       // If deleting current project, clear state only after the queued delete has committed.
       if (get().currentProjectId === projectId) {

@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 async function start(page: Page) {
@@ -363,4 +365,91 @@ test('keeps decisions when the drawer closes and confines shortcuts to the focus
   await page.keyboard.press('Enter')
   await expect(panel).toContainText('2 / 3 reviewed')
   await expect(panel.getByRole('button', { name: 'To review 0' })).toBeVisible()
+})
+
+test('restores a held comment after reopening the project and exports the confirmed interval', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await expect(page.getByTitle('Open Projects', { exact: true })).toBeVisible()
+  const files = await Promise.all(
+    ['difference-a.webm', 'difference-brief.webm'].map(async (name) => ({
+      name,
+      bytes: [...(await readFile('e2e/fixtures/' + name))],
+    })),
+  )
+  await page.evaluate(async (files) => {
+    const { usePersistenceStore } = await import('/src/stores/persistenceStore.ts')
+    const { useMediaStore } = await import('/src/stores/mediaStore.ts')
+    const { useTimelineStore } = await import('/src/stores/timelineStore.ts')
+    const project = usePersistenceStore.getState()
+    project.updateProjectMetadata({ name: 'Review clips' })
+    for (const [i, { name, bytes }] of files.entries()) {
+      const file = new File([new Uint8Array(bytes)], name, { type: 'video/webm' })
+      const media = await useMediaStore.getState().addFile(file, undefined, true)
+      useTimelineStore.getState().addClip(i ? 'track-b' : 'track-a', media!.id, 0, 0.75)
+    }
+    if (!(await project.saveCurrentProject())) throw new Error('Failed to save clips')
+  }, files)
+
+  const panel = page.getByRole('region', { name: 'Difference review' })
+  const note = panel.getByRole('textbox', { name: 'Hold comment' })
+  const csv = panel.getByRole('button', { name: 'Export held intervals as CSV' })
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  await expect(panel).toContainText('Scan complete')
+  await panel.getByRole('button', { name: 'To review 1' }).click()
+  await panel.getByRole('option').click()
+  await panel.getByRole('button', { name: 'Hold and comment' }).click()
+  await expect(note).toBeFocused()
+  await note.fill('  =1+2, "要確認"')
+  await note.press('Enter')
+  await note.pressSequentially('clip B')
+  await expect(note).toHaveValue('  =1+2, "要確認"\nclip B')
+
+  await page.reload()
+  await page.getByTitle('Open Projects', { exact: true }).click()
+  await page.getByRole('button', { name: 'Select project Review clips', exact: true }).click()
+  await page.getByRole('button', { name: 'Open', exact: true }).click()
+  await page.getByRole('button', { name: 'Open difference review' }).click()
+  await panel.getByRole('option', { name: /Held/ }).click()
+  await expect(note).toHaveValue('  =1+2, "要確認"\nclip B')
+  const pending = page.waitForEvent('download')
+  await csv.click()
+  const download = await pending
+  expect(download.suggestedFilename()).toBe('held-intervals.csv')
+  expect(await readFile(await download.path(), 'utf8')).toBe(
+    '\uFEFFstart_seconds,end_seconds,peak_seconds,difference_percent,comment\r\n' +
+      '0.25,0.5,0.375,100.0000,"\'  =1+2, ""要確認""\nclip B"\r\n',
+  )
+  await panel.getByRole('button', { name: 'Reopen' }).click()
+  await expect(csv).toBeDisabled()
+})
+
+test('preloads only the next two available thumbnail sets in decision order', async ({ page }) => {
+  await start(page)
+  await receive(page, [2, 4, 6, 8, 10])
+  await receive(page, [3], true)
+  await page.evaluate(async () => {
+    const { useTimelineDiffStore } = await import('/src/stores/timelineDiffStore.ts')
+    const store = useTimelineDiffStore.getState()
+    const image = await new OffscreenCanvas(4, 2).convertToBlob()
+    for (const time of [2, 3, 4, 6, 8, 10])
+      store.receiveThumbnail('fixture', store.colorThreshold, {
+        sampleTime: time + 0.5,
+        images: [image, image, image],
+      })
+    store.markInterval(store.segments[1], 'held')
+    store.markInterval(store.segments[3], 'reviewed')
+  })
+  await page.getByRole('button', { name: 'Review', exact: true }).click()
+  const list = page.getByRole('listbox', { name: 'Review differences' })
+  const eager = list.getByRole('option').filter({ has: page.locator('img[loading=eager]') })
+  await list.getByRole('option', { name: /00:02.00/ }).click()
+  await expect(eager).toHaveText([/00:06.00/, /00:10.00/])
+  await list.press('Shift+Enter')
+  await expect(list.getByRole('option', { selected: true })).toContainText('00:06.00')
+  await expect(eager).toHaveText([/00:10.00/])
+  await page.getByRole('button', { name: 'Held 2' }).click()
+  await list.getByRole('option', { name: /00:04.00/ }).click()
+  await expect(eager).toHaveText([/00:02.00/])
 })
