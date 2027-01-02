@@ -88,7 +88,7 @@ export function Sidebar({ onCollapse, isMobileOpen, onMobileClose, onOpenProject
       {/* Project controls - at top of sidebar */}
       <ElevatedSurface
         offset={1}
-        className="flex items-center justify-between border-b border-border px-3 py-2 shrink-0"
+        className="flex items-center justify-between border-b border-border px-3 py-2 shrink-0 [&>span]:leading-snug"
       >
         <div className="flex items-center gap-1">
           <ButtonWithIcon
