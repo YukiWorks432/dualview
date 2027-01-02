@@ -25,8 +25,8 @@ export function useRegionZoom(
     if (!active) return
     const map = container.current?.querySelector<SVGSVGElement>('svg[data-region-map]')
     if (!map) return
-    // SVG の余白を除いた拡大前の映像幅。左右に並べた場合は片側の幅を使う。
-    const measure = () => setWidth(Math.min(map.clientWidth, map.clientHeight * aspectRatio))
+    // viewBox から SVG 内への倍率には、余白と親の拡大を除いた小数の表示幅が反映される。
+    const measure = () => setWidth((map.getCTM()?.a ?? 0) * aspectRatio)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(map)

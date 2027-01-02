@@ -703,14 +703,18 @@ test('keeps a one-frame change and exposes its exact interval on hover', async (
   await expect(lane).toHaveAttribute('title', /0\.250–0\.500s.*100\.00%/)
 })
 
-test('keeps the cached A/B and mask visible until both selected frames are ready', async ({
-  page,
-}) => {
+async function openBriefComparison(page: import('@playwright/test').Page) {
   await page.goto('/')
   await page.getByRole('button', { name: 'Hide filmstrip' }).click()
   await uploadToTrack(page, 'Media A', 'difference-a.webm')
   await uploadToTrack(page, 'Media B', 'difference-brief.webm')
   await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+}
+
+test('keeps the cached A/B and mask visible until both selected frames are ready', async ({
+  page,
+}) => {
+  await openBriefComparison(page)
   await page.getByRole('button', { name: 'Open difference review' }).click()
   const row = page.getByRole('option', { name: /00:00.25/ })
   const preview = page.getByRole('status', { name: 'Cached difference preview' })
@@ -804,11 +808,7 @@ async function moveOverviewPeak(page: import('@playwright/test').Page) {
 test('previews the image still shown in Overview if the peak moves before the click', async ({
   page,
 }) => {
-  await page.goto('/')
-  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
-  await uploadToTrack(page, 'Media A', 'difference-a.webm')
-  await uploadToTrack(page, 'Media B', 'difference-brief.webm')
-  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+  await openBriefComparison(page)
   await prepareOverview(page)
   await page
     .locator('video[data-track="b"]')
@@ -829,11 +829,7 @@ test('previews the image still shown in Overview if the peak moves before the cl
 test('keeps the preview during a Split Screen seek and dismisses it on navigation', async ({
   page,
 }) => {
-  await page.goto('/')
-  await page.getByRole('button', { name: 'Hide filmstrip' }).click()
-  await uploadToTrack(page, 'Media A', 'difference-a.webm')
-  await uploadToTrack(page, 'Media B', 'difference-brief.webm')
-  await expect(page.getByText('Complete', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+  await openBriefComparison(page)
   await page.evaluate(async () => {
     const { useProjectStore } = await import('/src/stores/projectStore.ts')
     useProjectStore.getState().setComparisonMode('split')

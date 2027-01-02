@@ -330,15 +330,15 @@ test('centers each marked change, shows source pixels and restores the manual zo
   for (const track of ['A', 'B']) {
     const data = await page.evaluate((track) => {
       const canvas = document.createElement('canvas')
-      canvas.width = 1920
-      canvas.height = 1080
+      canvas.width = 3840
+      canvas.height = 2160
       const context = canvas.getContext('2d')!
       context.fillStyle = '#264e8f'
-      context.fillRect(0, 0, 1920, 1080)
+      context.fillRect(0, 0, 3840, 2160)
       if (track === 'B') {
         context.fillStyle = 'white'
-        context.fillRect(516, 405, 120, 90)
-        context.fillRect(1476, 405, 120, 90)
+        context.fillRect(1032, 810, 240, 180)
+        context.fillRect(2952, 810, 240, 180)
       }
       return canvas.toDataURL().split(',')[1]
     }, track)
@@ -413,7 +413,11 @@ test('centers each marked change, shows source pixels and restores the manual zo
     await toolbar.getByRole('button', { name: 'Next change' }).click()
     await expect(toolbar).toContainText('2/2')
     await toolbar.getByRole('button', { name: '1:1' }).click()
-    await expect.poll(async () => Math.abs((await bounds(video)).width - 1920)).toBeLessThan(2)
+    // 1440px の左右比較では片側の幅が 575.5px。リサイズ前後とも 4K の実寸に合わせる。
+    for (const width of [1440, 1441, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect.poll(async () => (await bounds(video)).width).toBeCloseTo(3840, 1)
+    }
     for (const map of await maps.all()) {
       const centered = await bounds(map.locator('g').nth(1))
       expect(Math.abs(centered.y - before.y)).toBeLessThan(2)
